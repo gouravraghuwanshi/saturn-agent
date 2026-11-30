@@ -63,6 +63,19 @@ Pi's own extension loader, inside the test app, so it sees exactly what a user's
 - Remove one → ✓ Removed; chats keep working.
 - glimpseui shows "known issue" (desktop only) and isn't in the works tab.
 
+### Modes
+- Home toggle **Daily / Code** → each shows only its chats; each remembers its last project.
+- Hold a chat → select → ⇄ → only the selected chats move. Hold the project chip → "Move to Coding" moves the project
+  and all its chats.
+- Code chat → **plan** switch lit → ask for a change → Saturn reads and proposes "Plan:" without editing → a "Plan ready"
+  card → "Approve and build it" → it builds, with a live task checklist, and runs tests before finishing.
+- Code chat: "use a scout to look around this project" → helper card, short report back.
+- Code chat: ask it to edit `.env` → refused (protected).
+- Daily chat: "research the best budget phones under 20k and compare them" → several researcher helpers, a sourced report
+  (saved to Artifacts if long).
+- Daily chat: "remember that I prefer short answers" → Settings → Memory lists it; a new chat follows it; delete it there.
+- "What did we talk about regarding <topic>?" → it searches past chats.
+
 ### Terminal
 - Open the terminal → bash prompt. `node -v`, `git --version`, `rg --version`, `jq --version` all print versions.
 - `npm i -g cowsay && cowsay hi` → works (scripts run from app storage).

@@ -19,6 +19,8 @@ Saturn's own code is Apache-2.0 (see [LICENSE](LICENSE)). The app also ships the
 | libgcc_s (Alpine `libgcc` 14.2.0) | GPL-3.0 with GCC Runtime Library Exception | https://gcc.gnu.org |
 | proot (Termux build), talloc, libandroid-shmem | GPL-2.0, LGPL-3.0, BSD-3-Clause | https://github.com/termux/proot , https://talloc.samba.org , https://github.com/termux/libandroid-shmem |
 | Alpine Linux minirootfs (downloaded on first use, not in the APK) | various; see https://alpinelinux.org | https://alpinelinux.org |
+| Skills pdf, docx, xlsx, pptx, frontend-design, skill-creator (adapted for Saturn, see each NOTICE.md) | Apache-2.0 | https://github.com/anthropics/skills |
+| Pi example extensions: subagent (bundled unchanged) and ideas from plan-mode, todo, protected-paths, git-checkpoint | MIT | https://github.com/earendil-works/pi |
 | Termux terminal-emulator and terminal-view | Apache-2.0 | https://github.com/termux/termux-app |
 | AndroidX, Jetpack Compose, CameraX | Apache-2.0 | https://developer.android.com/jetpack |
 | Inter, JetBrains Mono fonts | SIL OFL 1.1 | see [NOTICE-fonts.txt](NOTICE-fonts.txt) |

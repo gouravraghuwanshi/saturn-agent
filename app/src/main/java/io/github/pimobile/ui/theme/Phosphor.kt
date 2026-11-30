@@ -1,5 +1,6 @@
 package io.github.pimobile.ui.theme
 
+import kotlinx.coroutines.flow.collectLatest
 import io.github.pimobile.ui.state.buzz
 
 import androidx.compose.foundation.text.selection.TextSelectionColors
@@ -46,10 +47,40 @@ object Ph {
     val TextSoft get() = pick(0xFFC9C5BD, 0xFF3A2F23)
     val TextBody get() = pick(0xFFA9AEB7, 0xFF4B4034)
     val Muted get() = if (paper) androidx.compose.ui.graphics.lerp(Color(0xFF8A7A63), Color(0xFF5E5040), paperShade) else Color(0xFF8E949E)
-    val Amber get() = pick(0xFFF2B35B, 0xFFAF6A14)
-    val AmberInk get() = pick(0xFF14110B, 0xFFFFF8EA)
-    val AmberWash get() = pick(0xFF2A2418, 0xFFF1DFBC)
-    val AmberLine get() = pick(0xFF4A3C22, 0xFFD8B47A)
+    /** A mode's colour: its main shade on the dark themes and on paper. Washes, lines and the planet derive from it. */
+    class Accent(val id: String, val name: String, val dark: Long, val page: Long)
+    val ACCENTS = listOf(
+        Accent("amber", "Amber", 0xFFF2B35B, 0xFFAF6A14),
+        Accent("violet", "Violet", 0xFFB39DF2, 0xFF6A4FBE),
+        Accent("rose", "Rose", 0xFFF08DAA, 0xFFB03F62),
+        Accent("coral", "Coral", 0xFFF39A78, 0xFFB4522D),
+        Accent("emerald", "Emerald", 0xFF74D2A2, 0xFF2E875C),
+        Accent("lime", "Lime", 0xFFC3DC6E, 0xFF66801C),
+        Accent("sky", "Sky", 0xFF86B6F4, 0xFF2F66AE),
+        Accent("teal", "Teal", 0xFF6FB7CC, 0xFF2D768A),
+        Accent("silver", "Silver", 0xFFC9CED8, 0xFF5B6272),
+    )
+    fun accentOf(id: String?) = ACCENTS.firstOrNull { it.id == id }
+    var dailyAccent by androidx.compose.runtime.mutableStateOf(ACCENTS[0])
+    var codeAccent by androidx.compose.runtime.mutableStateOf(ACCENTS[1])
+
+    /** 0 = everyday … 1 = coding; animated by [PhosphorTheme] when the mode flips, blending the two colours. */
+    var codeMix by androidx.compose.runtime.mutableFloatStateOf(0f)
+    private fun mix(f: (Accent) -> Color): Color =
+        if (codeMix <= 0f) f(dailyAccent) else if (codeMix >= 1f) f(codeAccent)
+        else androidx.compose.ui.graphics.lerp(f(dailyAccent), f(codeAccent), codeMix)
+    private val cream = Color(0xFFF4ECD8)
+    private val night = Color(0xFF0B0C0F)
+    private fun main(a: Accent) = Color(if (paper) a.page else a.dark)
+    val Amber get() = mix { main(it) }
+    val AmberInk get() = if (paper) Color(0xFFFFF8EA) else Color(0xFF14110B)
+    val AmberWash get() = mix { if (paper) androidx.compose.ui.graphics.lerp(cream, Color(it.page), 0.22f) else androidx.compose.ui.graphics.lerp(night, Color(it.dark), 0.14f) }
+    val AmberLine get() = mix { if (paper) androidx.compose.ui.graphics.lerp(cream, Color(it.page), 0.45f) else androidx.compose.ui.graphics.lerp(night, Color(it.dark), 0.27f) }
+    /** The current mode colour on the dark sky, [shade] -1 (towards black) … 0 … 1 (towards white): planet, rings, moons. */
+    fun accentShade(shade: Float): Color = mix {
+        val c = Color(it.dark)
+        if (shade < 0) androidx.compose.ui.graphics.lerp(c, Color.Black, -shade) else androidx.compose.ui.graphics.lerp(c, Color.White, shade)
+    }
     val Cyan get() = pick(0xFF6FB7CC, 0xFF2D768A)
     val Green get() = pick(0xFF7CC79A, 0xFF3B8657)
     val Red get() = pick(0xFFF0857A, 0xFFB2463A)
@@ -86,6 +117,15 @@ fun PhosphorTheme(content: @Composable () -> Unit) {
             error = Ph.Red,
         ),
     ) {
+        // Switching to coding washes the whole accent from amber to cyan (and back), a little slowly, on purpose.
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            Ph.codeMix = if (io.github.pimobile.ui.state.UiStore.mode == io.github.pimobile.ui.state.UiStore.Mode.CODING) 1f else 0f
+            androidx.compose.runtime.snapshotFlow { io.github.pimobile.ui.state.UiStore.mode }.collectLatest { m ->
+                val to = if (m == io.github.pimobile.ui.state.UiStore.Mode.CODING) 1f else 0f
+                androidx.compose.animation.core.animate(Ph.codeMix, to,
+                    animationSpec = androidx.compose.animation.core.tween(750, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { v, _ -> Ph.codeMix = v }
+            }
+        }
         val view = androidx.compose.ui.platform.LocalView.current
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val maxPx = with(androidx.compose.ui.platform.LocalDensity.current) { 140.dp.toPx() }

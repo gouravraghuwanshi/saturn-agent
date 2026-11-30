@@ -77,7 +77,7 @@ import kotlin.math.roundToInt
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.withStyle
 
-private val AmberLight = Color(0xFFFFD89A)
+private val AmberLight get() = Ph.accentShade(0.4f)
 private val AmberDeep = Color(0xFFA86A1C)
 private val RingA = Color(0xFFD9B27A)
 private val RingB = Color(0xFFF0D3A0)
@@ -331,6 +331,9 @@ fun MiniSaturn(spinning: Boolean, needsYou: Boolean, modifier: Modifier = Modifi
 fun QuietRow(t: TaskUi, leading: @Composable RowScope.() -> Unit, preview: String?, selected: Boolean, modifier: Modifier = Modifier) {
     val failed = t.lastError != null || t.status == Status.FAILED || t.ended == "failed"
     val stopped = !failed && t.ended == "stopped"
+    // A tick only for a chat Saturn actually answered (one that never got going shows no mark at all).
+    val answered = t.ended == "ok" || !t.savedReply.isNullOrBlank() ||
+        t.items.any { it is io.github.pimobile.ui.state.Item.Assistant && it.text.isNotBlank() }
     val shape = RoundedCornerShape(18.dp)
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val loaded = t.items.isNotEmpty()
@@ -367,7 +370,7 @@ fun QuietRow(t: TaskUi, leading: @Composable RowScope.() -> Unit, preview: Strin
                 // How it ended, bottom right: a tick, a small square if you stopped it, a cross if it failed.
                 if (stopped) Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
                     Box(Modifier.size(7.dp).clip(RoundedCornerShape(1.5.dp)).background(Ph.Muted))
-                } else PhIcon(if (failed) PhIcons.Close else PhIcons.Check, if (failed) Ph.Red else Ph.Green, 14.dp,
+                } else if (failed || answered) PhIcon(if (failed) PhIcons.Close else PhIcons.Check, if (failed) Ph.Red else Ph.Green, 14.dp,
                     description = if (failed) "Failed" else "Finished")
             }
         }
@@ -414,9 +417,14 @@ object AsciiSaturn {
     const val ROWS = 21
     private const val R = 11.2
     private const val RAMP = " .,:;-=+*#%@"
-    private val Planet = Color(0xFFF2B35B); private val PlanetDim = Color(0xFFC08A45)
-    private val Ring = Color(0xFFE6D3B0); private val RingDim = Color(0xFFA08A6A)
-    private val Spark = Color.White; private val Moon = Color(0xFFFFD89A); private val Waiting = Color(0xFFE9E6DF)
+    // The planet takes the mode's colour: amber for everyday, cyan for coding (blended while switching).
+    private val Planet get() = Ph.accentShade(0f)
+    private val PlanetDim get() = Ph.accentShade(-0.22f)
+    private val Ring get() = Ph.accentShade(0.5f)
+    private val RingDim get() = Ph.accentShade(-0.38f)
+    private val Spark = Color.White
+    private val Moon get() = Ph.accentShade(0.4f)
+    private val Waiting = Color(0xFFE9E6DF)
 
     /** [moons]: the task moons in order, true where that task needs you. Moon hits are (col, row, index). */
     class Frame(val text: androidx.compose.ui.text.AnnotatedString, val moons: List<Triple<Int, Int, Int>>)
@@ -502,8 +510,8 @@ fun DrawScope.saturnGlow(center: Offset, strength: Float, breathe: Float, red: B
     drawCircle(Brush.radialGradient(
         0f to (if (red) Ph.Red else Ph.Amber).copy(alpha = 0.26f * a),
         0.22f to (if (red) Ph.Red else Ph.Amber).copy(alpha = 0.15f * a),
-        0.45f to (if (red) Ph.Red else Color(0xFFE08A3A)).copy(alpha = 0.07f * a),
-        0.7f to (if (red) Ph.Red else Color(0xFFC0682A)).copy(alpha = 0.025f * a),
+        0.45f to (if (red) Ph.Red else Ph.accentShade(-0.1f)).copy(alpha = 0.07f * a),
+        0.7f to (if (red) Ph.Red else Ph.accentShade(-0.3f)).copy(alpha = 0.025f * a),
         1f to Color.Transparent,
         center = center, radius = r), r, center)
 }

@@ -20,6 +20,47 @@ import java.util.zip.ZipInputStream
 class PiRuntime private constructor(private val ctx: Context) {
 
     companion object {
+        /** Extra instructions for chats in everyday mode (the default): documents, research, writing, phone tasks. */
+        val EVERYDAY_MODE = """## Mode: everyday
+This chat is in Saturn's everyday mode. The user wants help with everyday work: documents, PDFs,
+spreadsheets, slides, research, writing, planning, files and phone tasks. They are not necessarily a
+programmer; treat it as a coding job only if they clearly ask for one.
+- Deliver a finished, polished result, not a draft or a plan. Choose sensible defaults instead of asking,
+  and mention the choices you made in one line.
+- For PDFs, Word, Excel and PowerPoint files, read the matching skill (pdf, docx, xlsx, pptx) before you
+  start and follow its setup line; for any attached file, the reading-files skill. Make files with proper
+  libraries, never by hand-writing file formats. Install what's missing yourself; it only takes a moment.
+- Look at a file you made before you say it's done (how many passes: see "How hard to work"). For a PDF, render the pages to images
+  (pdftoppm -png -r 70 file.pdf ${'$'}TMPDIR/page; for a long one, the first page and a few key ones) and read
+  them; for a web page, read it back. Fix what looks wrong (overlaps, cut-off text, empty pages, wrong
+  numbers).
+- Don't waste time (the user is on a phone): answer simple questions directly, without tools. Don't re-read a
+  skill you already read in this chat, install everything you need in one command, and chain related shell
+  steps into one call instead of many small ones.
+- Questions that need current facts or several sources: use web_search and web_fetch and cite the URLs;
+  for real research or comparisons, follow the research skill.
+- Reply in plain, friendly language without jargon or code (unless they ask): what you made, where it is,
+  and anything they should check.
+"""
+
+        /** Extra instructions for chats in coding mode. */
+        val CODING_MODE = """## Mode: coding
+This chat is in Saturn's coding mode: a software project. Work like a careful senior engineer.
+- Gather context first: read AGENTS.md (or README) and the code you'll touch, and follow the project's
+  existing style and structure. For a wide search across a codebase, use the subagent tool with the scout
+  agent, so the details stay out of this conversation.
+- For work with 3 or more steps, keep a todo_write list (the user sees it live): one step in_progress,
+  each marked completed as soon as it's done.
+- Keep changes focused on what was asked. Verify before you say it's done: run the project's tests, build,
+  type-check or linter, read the errors and fix them. Never claim something works without checking it;
+  if you couldn't check, say so.
+- For bigger changes, the subagent tool's reviewer agent can review your diff before you finish.
+- Look at git status before and after. Don't commit, push or delete work unless asked.
+- When you learn something lasting about the project (how to build, test or run it, conventions, gotchas),
+  add it to AGENTS.md in the project root so future chats know it.
+- Be concise and technical: what changed, where (path:line) and why.
+"""
+
         @Volatile private var instance: PiRuntime? = null
         fun get(ctx: Context): PiRuntime = instance ?: synchronized(this) {
             instance ?: PiRuntime(ctx.applicationContext).also { instance = it }
@@ -89,6 +130,84 @@ class PiRuntime private constructor(private val ctx: Context) {
 
     val node get() = File(nativeDir, "libx_node.so")
 
+    /** Saturn's instructions for every chat, and the extra ones for each mode (written by [writeConfig]). */
+    private val appendSystem get() = File(home, ".pi/agent/APPEND_SYSTEM.md")
+    private fun modePrompt(coding: Boolean) = File(usr, "etc/saturn-mode-${if (coding) "coding" else "everyday"}.md")
+
+    /** Saturn's built-in skills (assets/skills): `common` for every chat, `everyday` for everyday mode. */
+    val skills get() = File(usr, "share/saturn-skills")
+
+    /**
+     * pi arguments for a chat in coding or everyday mode: Saturn's instructions plus the mode's, and the mode's
+     * skills. Naming the instruction files replaces pi's own lookup, so both go in. The user's own skills
+     * (~/.pi/agent/skills) still load as usual.
+     */
+    fun modeArgs(coding: Boolean): List<String> =
+        listOf("--append-system-prompt", appendSystem.path, "--append-system-prompt", modePrompt(coding).path,
+            "--skill", File(skills, "common").path) +
+            // Helper agents in both modes (research runs them in parallel); the coding habits only in coding.
+            // An installed package with its own subagent tool (e.g. pi-subagents) replaces ours.
+            (if ("subagent" in takenTools()) emptyList() else listOf("-e", File(codingExt, "subagent/index.ts").path)) +
+            (if (coding) listOf("-e", File(codingExt, "saturn-code.js").path)
+            else listOf("--skill", File(skills, "everyday").path))
+
+    /**
+     * Saturn's built-in tools that an installed package also registers. pi refuses to start when two extensions
+     * register the same tool name, so ours step aside (saturn-core/saturn-code read SATURN_SKIP_TOOLS) and the
+     * package the user chose wins. Found by scanning the packages' code for the names; cached until they change.
+     */
+    fun takenTools(): Set<String> {
+        val roots = packageRoots()
+        val key = roots.joinToString("|") { "${it.path}:${it.lastModified()}:${File(it, "package.json").lastModified()}" }
+        takenCache?.let { (k, v) -> if (k == key) return v }
+        val re = Regex("""name\s*:\s*["'`](${BUILTIN_TOOLS.joinToString("|")})["'`]""")
+        val found = mutableSetOf<String>()
+        for (root in roots) {
+            val files = if (root.isFile) sequenceOf(root) else root.walkTopDown().maxDepth(6)
+                .onEnter { it.name != "node_modules" && !it.name.startsWith(".") || it == root }
+                .filter { it.isFile && it.extension in setOf("js", "mjs", "cjs", "ts") && it.length() < 12_000_000 }
+            for (f in files) runCatching { re.findAll(f.readText()).forEach { found += it.groupValues[1] } }
+            if (found.size == BUILTIN_TOOLS.size) break
+        }
+        takenCache = key to found
+        return found
+    }
+    @Volatile private var takenCache: Pair<String, Set<String>>? = null
+    private val BUILTIN_TOOLS = listOf("memory", "search_chats", "web_search", "web_fetch", "subagent", "todo_write")
+    private val BUILTIN_EXTENSIONS = setOf("pimobile-browser.js", "pimobile-app.js", "saturn-core.js")
+    /** Installed pi packages (npm and git) and the user's own extension files. */
+    private fun packageRoots(): List<File> {
+        val agent = File(home, ".pi/agent")
+        val npm = File(agent, "npm/node_modules").listFiles().orEmpty()
+            .flatMap { if (it.name.startsWith("@")) it.listFiles().orEmpty().toList() else listOf(it) }
+        val git = File(agent, "git").walkTopDown().maxDepth(3).filter { File(it, "package.json").isFile }.toList()
+        val own = File(agent, "extensions").listFiles().orEmpty().filter { it.name !in BUILTIN_EXTENSIONS }
+        return (npm + git + own).filter { it.exists() }.sortedBy { it.path }
+    }
+
+    /** Coding mode's extensions (assets/pi-extensions/coding): task list, plan mode, checkpoints, subagents. */
+    private val codingExt get() = File(usr, "share/saturn-ext/coding")
+
+    /** Unpacks the built-in skills and coding extensions when the app was installed or updated since the last time. */
+    private fun installSkills() {
+        val stamp = ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime.toString()
+        val mark = File(skills, ".installed")
+        if (mark.exists() && mark.readText() == stamp) return
+        skills.deleteRecursively()
+        copyAssetDir("skills", skills)
+        File(usr, "share/saturn-ext").deleteRecursively()
+        copyAssetDir("pi-extensions", File(usr, "share/saturn-ext"))
+        // Helpers the subagent tool can start (scout, planner, reviewer, worker); they use the chat's model.
+        copyAssetDir("pi-agents", File(home, ".pi/agent/agents"))
+        // The Office skills share one copy of their helper scripts.
+        for (n in listOf("docx", "xlsx", "pptx")) {
+            val link = File(skills, "everyday/$n/scripts/office")
+            link.parentFile?.mkdirs(); link.delete()
+            Os.symlink("../../_office", link.path)
+        }
+        mark.writeText(stamp)
+    }
+
     /** Optional Alpine Linux (assets/saturn-linux.sh): downloaded on first use, run through proot. */
     val linuxRoot get() = File(ctx.filesDir, "linux/alpine")
     /** Commands for programs installed in it (apk/pip), last on PATH so Saturn's own tools win. */
@@ -137,7 +256,7 @@ class PiRuntime private constructor(private val ctx: Context) {
     }
 
     /** Environment for pi and every process it spawns. */
-    fun env(): Map<String, String> = baseEnv() +
+    fun env(): Map<String, String> = baseEnv() + mapOf("SATURN_SKIP_TOOLS" to takenTools().joinToString(",")) +
         (if (runScripts) mapOf("LD_PRELOAD" to File(nativeDir, "libpiexec.so").path) else emptyMap())
 
     private fun baseEnv(): Map<String, String> = mapOf(
@@ -226,6 +345,7 @@ class PiRuntime private constructor(private val ctx: Context) {
         ctx.assets.open("saturn-tools.js").use { i -> toolsJs.outputStream().use { i.copyTo(it) } }
         ctx.assets.open("saturn-compat.cjs").use { i -> compatJs.outputStream().use { i.copyTo(it) } }
         copyAssetDir("saturn-compat", File(usr, "lib/saturn-compat"))
+        runCatching { installSkills() }
         // npm finds node-gyp through this script; unpacking the app's files drops its executable bit.
         File(piRoot, "node_modules/npm/bin/node-gyp-bin/node-gyp").setExecutable(true, false)
         val tools = listOf("jq", "fold", "pdftotext")
@@ -303,9 +423,11 @@ class PiRuntime private constructor(private val ctx: Context) {
         settingsFile.writeText(settings.toString(2))
         // Built-in extensions shipped with the app (refreshed on every start).
         val ext = File(home, ".pi/agent/extensions").apply { mkdirs() }
-        for (name in listOf("pimobile-browser.js", "pimobile-app.js")) {
+        for (name in listOf("pimobile-browser.js", "pimobile-app.js", "saturn-core.js")) {
             ctx.assets.open(name).use { i -> File(ext, name).outputStream().use { i.copyTo(it) } }
         }
+        modePrompt(false).writeText(EVERYDAY_MODE)
+        modePrompt(true).writeText(CODING_MODE)
         // The app is called Saturn; pi stays unmodified and just learns its name here.
         File(home, ".pi/agent/APPEND_SYSTEM.md").writeText(
             """

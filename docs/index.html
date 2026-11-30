@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Saturn coding agent</title>
-<meta name="description" content="Saturn runs a real coding agent on your Android phone. Give it a job, put the phone away, come back to a tick.">
+<title>Saturn agent</title>
+<meta name="description" content="Saturn runs a real AI agent on your Android phone: documents, research and code, with a shell, Linux and the phone's own hardware. Give it a job, walk away, come back to a tick.">
 <meta name="theme-color" content="#0b0c0f">
 <link rel="icon" href="media/icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,7 +14,7 @@
 :root{
   --night:#0b0c0f; --deep:#08090b; --raised:#16181e; --line:#22262e; --line2:#2e333d;
   --text:#e9e6df; --body:#a9aeb7; --muted:#8e949e;
-  --amber:#f2b35b; --amber-wash:#2a2418; --amber-line:#4a3c22;
+  --amber:#f2b35b; --amber-wash:#2a2418; --amber-line:#4a3c22; --glow:242,179,91;
   --cyan:#6fb7cc; --green:#7cc79a; --red:#f0857a;
   --paper:#f4ecd8; --paper2:#ede3cb; --ink:#2a2017; --ink2:#4b4034; --sepia:#af6a14;
   --display:"Bricolage Grotesque",system-ui,sans-serif;
@@ -30,7 +30,7 @@ a{color:inherit}
 
 /* ---------- top bar ---------- */
 .bar{position:absolute;top:0;left:0;right:0;z-index:5;display:flex;align-items:center;justify-content:space-between;padding:22px var(--gutter)}
-.mark{font-family:var(--mono);font-weight:600;font-size:15px;letter-spacing:.32em;text-decoration:none;text-shadow:0 0 14px rgba(242,179,91,.55)}
+.mark{font-family:var(--mono);font-weight:600;font-size:15px;letter-spacing:.32em;text-decoration:none;text-shadow:0 0 14px rgba(var(--glow),.55)}
 .bar nav{display:flex;gap:22px;font-size:15px;color:var(--body)}
 .bar nav a{text-decoration:none}
 .bar nav a:hover{color:var(--text)}
@@ -50,6 +50,14 @@ a{color:inherit}
 .ask button:active{transform:scale(.97)}
 .hint{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:12px;pointer-events:none}
 
+/* ---------- the mode switch (same as the app's) ---------- */
+.mode{pointer-events:auto;position:relative;display:inline-flex;height:42px;margin-top:18px;border-radius:21px;border:1px solid var(--line2);background:rgba(22,24,30,.72);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.mode button{position:relative;z-index:1;width:108px;border:0;background:none;color:var(--muted);font:500 14px var(--mono);cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;transition:color .35s}
+.mode button[aria-pressed="true"]{color:var(--amber);font-weight:600}
+.mode .thumb{position:absolute;top:4px;bottom:4px;left:4px;width:100px;border-radius:17px;background:var(--amber-wash);box-shadow:inset 0 0 0 1px var(--amber-line),0 0 24px -6px rgba(var(--glow),.45);transition:transform .6s cubic-bezier(.34,1.45,.5,1)}
+.mode.code .thumb{transform:translateX(108px)}
+.hero .mode{display:flex;width:max-content}
+
 /* ---------- section basics ---------- */
 section{padding:clamp(80px,13vw,160px) 0}
 h2{font-weight:400;font-size:clamp(34px,5vw,64px);line-height:1.02;letter-spacing:-.03em;margin:0 0 22px;max-width:12em}
@@ -57,7 +65,7 @@ h2{font-weight:400;font-size:clamp(34px,5vw,64px);line-height:1.02;letter-spacin
 
 /* ---------- watch it work ---------- */
 .watch .grid{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:clamp(40px,7vw,110px);align-items:center}
-.phone{width:min(320px,78vw);aspect-ratio:9/19.5;border-radius:38px;padding:4px;background:#1a1c22;box-shadow:0 0 0 1px #3a3e48,0 40px 90px -30px rgba(0,0,0,.9),0 0 120px -40px rgba(242,179,91,.35)}
+.phone{width:min(320px,78vw);aspect-ratio:9/19.5;border-radius:38px;padding:4px;background:#1a1c22;box-shadow:0 0 0 1px #3a3e48,0 40px 90px -30px rgba(0,0,0,.9),0 0 120px -40px rgba(var(--glow),.35)}
 .screen{position:relative;width:100%;height:100%;border-radius:34px;overflow:hidden;background:var(--night)}
 .screen video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .beats{list-style:none;margin:40px 0 0;padding:0;display:grid;gap:26px;max-width:30em}
@@ -68,7 +76,7 @@ h2{font-weight:400;font-size:clamp(34px,5vw,64px);line-height:1.02;letter-spacin
 /* the mini home screen, drawn in HTML (shown until a video is there) */
 .mini{position:absolute;inset:0;padding:46px 14px 14px;display:flex;flex-direction:column;gap:10px;font-family:var(--mono)}
 .mini .top{display:flex;justify-content:space-between;align-items:center;padding:0 6px 8px}
-.mini .word{font-weight:600;letter-spacing:.32em;font-size:12px;text-shadow:0 0 12px rgba(242,179,91,.5)}
+.mini .word{font-weight:600;letter-spacing:.32em;font-size:12px;text-shadow:0 0 12px rgba(var(--glow),.5)}
 .mini .cost{font-size:10px;color:var(--muted)}
 .card{border:1px solid var(--line);background:var(--raised);border-radius:14px;padding:12px 13px;font-size:10.5px;line-height:1.5;color:var(--body);position:relative}
 .card .t{font-family:var(--display);font-size:13.5px;color:var(--text);margin-bottom:4px;line-height:1.3}
@@ -81,6 +89,32 @@ h2{font-weight:400;font-size:clamp(34px,5vw,64px);line-height:1.02;letter-spacin
 .trail i{width:4px;height:4px;border-radius:50%;background:var(--muted);opacity:.7}
 .tick{color:var(--green);font-size:12px}
 .mini .composer{margin-top:auto;border:1px solid var(--line2);border-radius:16px;padding:11px 13px;font-family:var(--display);font-size:12.5px;color:var(--muted);background:var(--raised)}
+
+/* ---------- two natures ---------- */
+.natures{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,3vw,36px);margin-top:48px}
+.nature{border:1px solid var(--line);border-radius:24px;padding:clamp(24px,3vw,40px);background:var(--raised);transition:opacity .6s,border-color .6s,transform .6s,background .6s;cursor:pointer}
+.nature h3{margin:0 0 4px;font-weight:500;font-size:clamp(26px,2.6vw,34px);letter-spacing:-.02em;display:flex;align-items:baseline;gap:12px}
+.nature h3 i{font-style:normal;font-family:var(--mono);font-size:.62em;color:var(--muted)}
+.nature .for{font-family:var(--mono);font-size:13px;color:var(--muted);margin:0 0 26px}
+.nature ol{list-style:none;margin:0;padding:0;display:grid;gap:20px;counter-reset:n}
+.nature li{color:var(--body);font-size:16.5px;display:grid;grid-template-columns:34px 1fr;counter-increment:n}
+.nature li::before{content:counter(n,upper-roman);font-family:var(--mono);font-size:12px;color:var(--muted);padding-top:4px}
+.nature li b{display:block;color:var(--text);font-weight:500;font-size:18px}
+.nature.on{border-color:var(--amber-line);background:linear-gradient(160deg,var(--amber-wash),var(--raised) 60%)}
+.nature.on h3,.nature.on li::before{color:var(--amber)}
+.nature.off{opacity:.42;transform:scale(.985)}
+.nature.off:hover{opacity:.7}
+
+/* ---------- self-overcoming ---------- */
+.doubt{background:var(--deep)}
+.doubt .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(20px,3vw,40px);margin-top:56px}
+.doubt .pass{border-top:1px solid var(--line2);padding-top:20px}
+.doubt .pass .lvl{font-family:var(--mono);font-size:12.5px;color:var(--amber);letter-spacing:.08em;text-transform:uppercase}
+.doubt .pass p{margin:10px 0 0;color:var(--body);font-size:17px}
+.doubt .pass b{display:block;color:var(--text);font-weight:400;font-size:clamp(22px,2.3vw,30px);letter-spacing:-.02em;line-height:1.2;margin-top:8px}
+.loops{display:flex;gap:6px;margin-top:14px}
+.loops i{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--amber-line)}
+.loops i.l{border-color:var(--amber);box-shadow:0 0 12px -2px rgba(var(--glow),.6)}
 
 /* ---------- what it reaches ---------- */
 .reach h2{max-width:none}
@@ -100,6 +134,18 @@ h2{font-weight:400;font-size:clamp(34px,5vw,64px);line-height:1.02;letter-spacin
 .day .cols b{display:block;color:var(--ink);font-weight:500;font-size:20px;margin-bottom:6px}
 .day .fine{margin-top:56px;font-family:var(--mono);font-size:13px;color:var(--ink2);max-width:60em}
 .day a{color:var(--sepia)}
+
+/* ---------- what would have killed it ---------- */
+.armor{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(20px,3vw,40px);margin-top:64px;padding-top:40px;border-top:1px solid var(--line)}
+.armor h3{margin:0 0 8px;font-weight:500;font-size:19px}
+.armor p{margin:0;color:var(--body);font-size:16px}
+
+/* ---------- epigraph ---------- */
+.epi{padding:clamp(70px,10vw,130px) 0 0}
+.epi blockquote{margin:0;font-weight:300;font-style:italic;font-size:clamp(28px,4.2vw,56px);line-height:1.15;letter-spacing:-.025em;max-width:18em}
+.epi blockquote::before{content:"“";color:var(--amber)}
+.epi blockquote::after{content:"”";color:var(--amber)}
+.epi cite{display:block;margin-top:18px;font-style:normal;font-family:var(--mono);font-size:13px;color:var(--muted)}
 
 /* ---------- how ---------- */
 .how{background:var(--deep)}
@@ -122,9 +168,12 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
   .phone{margin:0 auto}
   .row{grid-template-columns:1fr;gap:6px}
   .day .cols{grid-template-columns:1fr}
+  .natures,.doubt .grid,.armor{grid-template-columns:1fr}
+  .hero{min-height:max(920px,100svh)}
+  .nature.off{opacity:.6;transform:none}
   .bar nav a:not(:last-child){display:none}
 }
-@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.mode .thumb,.nature{transition:none}}
 </style>
 </head>
 <body>
@@ -132,6 +181,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
 <header class="bar">
   <a class="mark" href="#top" aria-label="Saturn, top of page">SATURN</a>
   <nav>
+    <a href="#modes">Modes</a>
     <a href="#watch">Watch</a>
     <a href="#private">Privacy</a>
     <a href="#how">How it works</a>
@@ -143,14 +193,53 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
   <section class="hero" style="padding:0">
     <canvas id="sky" aria-hidden="true"></canvas>
     <div class="wrap">
-      <h1>Give it a job.<span>Put your phone away.</span></h1>
-      <p>Saturn runs a real coding agent on your Android phone, with a shell, node and git built in. Each moon up there is a task it's working on. When one comes back, it's done.</p>
+      <h1>Your phone has hands now.<span>Give it a job. Walk away.</span></h1>
+      <p>A real AI agent, living on your Android phone. It makes documents, researches and writes code, with Linux inside and the torch within reach. Each moon up there is a task. When one comes back, it's done.</p>
       <form class="ask" id="ask" autocomplete="off">
         <label for="job" style="position:absolute;left:-9999px">A job for Saturn</label>
         <input id="job" maxlength="48" placeholder="Try one: sort my screenshots by month">
         <button type="submit">Send a moon</button>
       </form>
       <div class="hint" id="hint">nothing is sent anywhere, it's just this page</div>
+      <div class="mode" role="group" aria-label="Saturn's mode">
+        <span class="thumb" aria-hidden="true"></span>
+        <button type="button" data-mode="daily" aria-pressed="true">✦ Daily</button>
+        <button type="button" data-mode="code" aria-pressed="false">&lt;/&gt; Code</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="modes" id="modes">
+    <div class="wrap">
+      <h2>Two natures. One planet.</h2>
+      <p class="lede">The work of living and the work of building ask for different virtues. So Saturn has two modes, and it keeps them apart: their own projects, their own chats, their own colour. Flip the switch below: the whole app changes colour with it, and so does this page.</p>
+      <div class="mode" role="group" aria-label="Saturn's mode">
+        <span class="thumb" aria-hidden="true"></span>
+        <button type="button" data-mode="daily" aria-pressed="true">✦ Daily</button>
+        <button type="button" data-mode="code" aria-pressed="false">&lt;/&gt; Code</button>
+      </div>
+      <div class="natures">
+        <article class="nature on" data-mode="daily">
+          <h3>✦ Daily</h3>
+          <p class="for">for the work of living</p>
+          <ol>
+            <li><span><b>It makes the thing, not a description of it.</b>PDFs, decks, spreadsheets and documents, built with real libraries. It opens each one and looks before handing it over.</span></li>
+            <li><span><b>It researches like a small army.</b>Helpers go out in parallel. Every claim comes back carrying its source.</span></li>
+            <li><span><b>It remembers.</b>Tell it once how you like things. Every chat after knows. Make it forget whenever you want.</span></li>
+            <li><span><b>It recalls.</b>"What did we decide about the trip?" It searches your past chats.</span></li>
+          </ol>
+        </article>
+        <article class="nature off" data-mode="code">
+          <h3>&lt;/&gt; Code</h3>
+          <p class="for">for the work of building</p>
+          <ol>
+            <li><span><b>It plans, then waits for your yes.</b>In plan mode it reads, searches and runs the tests, and changes nothing until you approve.</span></li>
+            <li><span><b>You watch the work tick.</b>A live task list, one step lit at a time.</span></li>
+            <li><span><b>It sends a scout and a reviewer.</b>Helpers search the codebase and check the diff, each in its own process.</span></li>
+            <li><span><b>It keeps what is sacred.</b>Secrets, keys and .git stay untouched. Every message leaves a save point you can return to.</span></li>
+          </ol>
+        </article>
+      </div>
     </div>
   </section>
 
@@ -182,15 +271,29 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
 
   <section class="reach">
     <div class="wrap">
-      <h2>It knows it's on a phone.</h2>
-      <p class="lede">Saturn isn't a chat box. It has hands. Here's what you say, and what it quietly runs for you.</p>
+      <h2>It knows it's on a phone. It takes what it lacks.</h2>
+      <p class="lede">Saturn isn't a chat box. Here's what you say, and what it quietly runs for you. When a task needs something it doesn't have, it installs it: a small Alpine Linux comes down the first time, about 4 MB, and after that, anything.</p>
       <div class="rows">
         <div class="row"><p>"Turn the torch off in ten minutes."</p><code><em>$</em> saturn-schedule in 10m -- termux-torch off</code></div>
         <div class="row"><p>"What's draining my battery?"</p><code><em>$</em> termux-battery-status | jq .percentage</code></div>
         <div class="row"><p>"Fix the failing test and open a PR."</p><code><em>$</em> npm test &amp;&amp; git push &amp;&amp; gh pr create</code></div>
         <div class="row"><p>"Run this on my laptop instead."</p><code><em>$</em> ssh laptop 'make release'</code></div>
         <div class="row"><p>"Summarise the PDF I just shared."</p><code><em>$</em> pdftotext lease.pdf - | head -200</code></div>
-        <div class="row"><p>"Check the router page and tell me who's online."</p><code><em>browser</em> open http://192.168.1.1</code></div>
+        <div class="row"><p>"Turn these notes into a deck."</p><code><em>$</em> node deck.js   # pptxgenjs, installed when first needed</code></div>
+        <div class="row"><p>"Convert this video to audio."</p><code><em>$</em> apk add ffmpeg &amp;&amp; ffmpeg -i clip.mp4 clip.mp3</code></div>
+        <div class="row"><p>"Plan the refactor before you touch anything."</p><code><em>/plan</em>   read-only until you approve</code></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="doubt" id="doubt">
+    <div class="wrap">
+      <h2>It doubts its own work.</h2>
+      <p class="lede">Speed and depth are both virtues. You choose between them with the thinking level, and Saturn decides how hard to be on itself.</p>
+      <div class="grid">
+        <div class="pass"><span class="lvl">low · medium</span><b>One honest look.</b><p>It makes the thing well, looks at it once, fixes what's wrong, and hands it over.</p><div class="loops"><i class="l"></i></div></div>
+        <div class="pass"><span class="lvl">high</span><b>Until doubt is silent.</b><p>It reviews its work as a demanding expert would (content, accuracy, layout, design), improves it, and looks again, until nothing is left to fix.</p><div class="loops"><i class="l"></i><i class="l"></i><i class="l"></i></div></div>
+        <div class="pass"><span class="lvl">any time</span><b>"Polish it."</b><p>Two words send it round once more.</p><div class="loops"><i class="l"></i><i></i></div></div>
       </div>
     </div>
   </section>
@@ -210,7 +313,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
   <section class="how" id="how">
     <div class="wrap">
       <h2>How a phone runs a Linux agent.</h2>
-      <p class="lede">Android won't run programs from an app's storage, but it will load native libraries shipped inside it. So Saturn ships node, bash and git as <code>lib*.so</code> files, links them into a tiny Linux-style folder when it starts, and runs the real <a href="https://pi.dev">Pi</a> on top as its agent harness. No root, no Termux.</p>
+      <p class="lede">Android won't run programs from an app's storage, but it will load native libraries shipped inside it. So Saturn ships node, bash and git as <code>lib*.so</code> files, links them into a tiny Linux-style folder when it starts, and runs the real <a href="https://pi.dev">Pi</a> on top as its agent harness. No root, no Termux. When it needs more, a small Alpine Linux runs beside it through <code>proot</code>.</p>
       <svg class="diagram" viewBox="0 0 1000 230" role="img" aria-label="Inside the app, native libraries become a small usr folder, which runs one Pi process per task, which the app's screen talks to. Phone features go back through a local bridge.">
         <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="#4a3c22"/></marker></defs>
         <g font-family="JetBrains Mono, monospace" font-size="14" fill="#e9e6df">
@@ -227,13 +330,25 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
           <text x="548" y="214" fill="#6fb7cc" font-size="12">torch, camera, location: a local bridge back into the app</text>
         </g>
       </svg>
+      <div class="armor">
+        <div><h3>What would have killed it</h3><p>In Pi, one broken add-on stops everything. Saturn tests each one you install and rolls it back if it would.</p></div>
+        <div><h3>Now only switches off</h3><p>If an add-on breaks later, Saturn turns off just that one, restarts your chats and tells you what it did.</p></div>
+        <div><h3>And steps aside</h3><p>If an add-on brings a tool Saturn already has, Saturn lets yours win. Idle chats sleep after a few minutes and wake in about a second.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="epi" aria-label="Epigraph">
+    <div class="wrap">
+      <blockquote>One must still have chaos in oneself to give birth to a dancing star.</blockquote>
+      <cite>Friedrich Nietzsche, Thus Spoke Zarathustra</cite>
     </div>
   </section>
 
   <section class="get" id="get">
     <div class="wrap">
       <h2>Your phone has moons now.</h2>
-      <p class="lede">Android 10 or newer, any 64-bit phone from the last few years. Free and open source.</p>
+      <p class="lede">It was made to be looked at. Let it work. Android 10 or newer, any 64-bit phone from the last few years. Free and open source.</p>
       <div class="btns">
         <a class="btn main" href="https://github.com/gouravraghuwanshi/saturn-agent/releases/latest">Download the APK</a>
         <a class="btn" href="https://github.com/gouravraghuwanshi/saturn-agent">Read the code</a>
@@ -258,7 +373,24 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
   const sky = document.getElementById("sky"), g = sky.getContext("2d");
   const COLS = 72, ROWS = 21, RC = 11.2, RAMP = " .,:;-=+*#%@";
   const TILT = -0.26, E = 0.27;
-  const C = { planet: "#f2b35b", planetDim: "#c08a45", ring: "#e6d3b0", ringDim: "#a08a6a", spark: "#ffffff", moon: "#ffd89a" };
+  // The two modes' palettes, as in the app (amber for Daily, violet for Code). C is the blend in use.
+  const PAL = {
+    daily: { planet: [242,179,91], planetDim: [192,138,69], ring: [230,211,176], ringDim: [160,138,106], moon: [255,216,154], glow: [[242,179,91],[224,138,58],[192,104,42]], wash: [42,36,24], line: [74,60,34] },
+    code: { planet: [179,157,242], planetDim: [140,122,189], ring: [217,206,248], ringDim: [111,97,150], moon: [209,196,247], glow: [[179,157,242],[161,141,218],[125,110,169]], wash: [32,29,46], line: [57,50,85] },
+  };
+  const C = { spark: "#ffffff" };
+  let mix = 0, glowRGB = PAL.daily.glow;
+  const mixC = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const hex = (c) => "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
+  function applyMix() {
+    const d = PAL.daily, c = PAL.code;
+    for (const k of ["planet", "planetDim", "ring", "ringDim", "moon"]) C[k] = hex(mixC(d[k], c[k], mix));
+    glowRGB = d.glow.map((g, i) => mixC(g, c.glow[i], mix));
+    const st = document.documentElement.style;
+    st.setProperty("--amber", C.planet); st.setProperty("--glow", glowRGB[0].join(","));
+    st.setProperty("--amber-wash", hex(mixC(d.wash, c.wash, mix))); st.setProperty("--amber-line", hex(mixC(d.line, c.line, mix)));
+    artT = -1;
+  }
   let W, H, dpr, cx, cy, R, cw, lh, fontPx;
   const stars = [];
   const art = document.createElement("canvas"), ag = art.getContext("2d");
@@ -271,7 +403,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
     const artW = wide ? Math.min(W * 0.5, 980) : W * 0.98;
     fontPx = artW / (COLS * 0.6); cw = fontPx * 0.6; lh = fontPx * 1.08;
     R = RC * cw;
-    cx = wide ? W * .72 : W * .5; cy = wide ? H * .48 : H * .31;
+    cx = wide ? W * .72 : W * .5; cy = wide ? H * .48 : H * .2;
     art.width = Math.ceil((COLS * cw + 40) * dpr); art.height = Math.ceil((ROWS * lh + 40) * dpr);
     artT = -1;
     stars.length = 0;
@@ -418,7 +550,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
     for (const s of stars) { g.globalAlpha = .25 + .25 * Math.sin(t / 1400 + s.p); g.fillStyle = "#e9e6df"; g.fillRect(s.x, s.y, s.r, s.r); }
     g.globalAlpha = 1;
     const glow = g.createRadialGradient(cx, cy, R * .6, cx, cy, R * 3.4);
-    glow.addColorStop(0, "rgba(242,179,91,.18)"); glow.addColorStop(.4, "rgba(224,138,58,.07)"); glow.addColorStop(1, "rgba(192,104,42,0)");
+    glow.addColorStop(0, `rgba(${glowRGB[0]},.18)`); glow.addColorStop(.4, `rgba(${glowRGB[1]},.07)`); glow.addColorStop(1, `rgba(${glowRGB[2]},0)`);
     g.fillStyle = glow; g.fillRect(0, 0, W, H);
     for (const m of moons) if (!still) m.a += m.speed * 16 * (m.born > 0 ? 2.2 : 1);
     wings(t);
@@ -431,6 +563,29 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
     for (let i = moons.length - 1; i >= 0; i--) if (t - moons[i].done > 2700) moons.splice(i, 1);
     if (!still) requestAnimationFrame(frame);
   }
+  /* ---------------- Daily / Code: the whole page washes from one colour to the other, like the app ---------------- */
+  let anim = 0;
+  function setMode(m) {
+    const to = m === "code" ? 1 : 0;
+    document.querySelectorAll(".mode").forEach((el) => {
+      el.classList.toggle("code", to === 1);
+      el.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === m)));
+    });
+    document.querySelectorAll(".nature").forEach((n) => { const on = n.dataset.mode === m; n.classList.toggle("on", on); n.classList.toggle("off", !on); });
+    cancelAnimationFrame(anim);
+    if (still) { mix = to; applyMix(); frame(performance.now()); return; }
+    const from = mix, t0 = performance.now(), dur = 900;
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      mix = from + (to - from) * e; applyMix();
+      if (k < 1) anim = requestAnimationFrame(step);
+    };
+    anim = requestAnimationFrame(step);
+  }
+  document.querySelectorAll(".mode button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+  document.querySelectorAll(".nature").forEach((n) => n.addEventListener("click", () => setMode(n.dataset.mode)));
+  applyMix();
+
   size(); addEventListener("resize", () => { size(); if (still) frame(performance.now()); });
   document.fonts?.ready.then(() => { artT = -1; if (still) frame(performance.now()); });
   requestAnimationFrame(frame);
@@ -454,8 +609,8 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
     if (mc.width !== w * d) { mc.width = w * d; mc.height = h * d; }
     mg.setTransform(d, 0, 0, d, 0, 0); mg.clearRect(0, 0, w, h);
     const ox = w - 46, oy = h - 34, a = t / 1100;
-    mg.strokeStyle = "rgba(242,179,91,.25)"; mg.beginPath(); mg.ellipse(ox, oy, 30, 10, -.3, 0, Math.PI * 2); mg.stroke();
-    mg.fillStyle = "#f2b35b"; mg.beginPath(); mg.arc(ox, oy, 7, 0, Math.PI * 2); mg.fill();
+    mg.strokeStyle = `rgba(${glowRGB[0]},.25)`; mg.beginPath(); mg.ellipse(ox, oy, 30, 10, -.3, 0, Math.PI * 2); mg.stroke();
+    mg.fillStyle = C.planet; mg.beginPath(); mg.arc(ox, oy, 7, 0, Math.PI * 2); mg.fill();
     for (const [k, off] of [[1, 0], [.8, 2.1]]) {
       const x = ox + Math.cos(a * k + off) * 30, y = oy + Math.sin(a * k + off) * 10;
       const rx = ox + (x - ox) * Math.cos(-.3) - (y - oy) * Math.sin(-.3), ry = oy + (x - ox) * Math.sin(-.3) + (y - oy) * Math.cos(-.3);

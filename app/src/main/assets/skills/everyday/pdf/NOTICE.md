@@ -1,0 +1,5 @@
+# Notice
+
+This skill is adapted for Saturn from the `pdf` skill by Anthropic, PBC, licensed under the Apache License 2.0 (LICENSE.txt in this folder).
+
+Changes made for Saturn: added the "On Saturn" and "Saturn setup" sections (Alpine Linux packages, phone paths, LibreOffice only on demand), set the license field, removed routing to Claude-app features Saturn doesn't have.

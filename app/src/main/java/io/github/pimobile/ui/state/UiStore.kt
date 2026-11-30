@@ -602,11 +602,18 @@ object UiStore : TaskManager.Listener {
 
     /** Switches a chat whose pi is up; one that isn't gets it when it starts ([startupCommands]). */
     private fun applyTo(ui: TaskUi) {
-        if (!TaskManager.isLive(ui.task)) return
         val m = wantedModel(ui.task); val l = wantedThinking(ui.task)
+        if (!TaskManager.isLive(ui.task)) {
+            // Shown right away; pi gets it when it starts.
+            m?.let { ui.model = it }; l?.let { ui.thinkingLevel = it }
+            return
+        }
         if (m != null && m != ui.model) TaskManager.command(ui.task, JSONObject().put("id", "align-model").put("type", "set_model")
             .put("provider", m.substringBefore('/')).put("modelId", m.substringAfter('/')))
-        if (l != null && l != ui.thinkingLevel) TaskManager.command(ui.task, JSONObject().put("id", "align-thinking").put("type", "set_thinking_level").put("level", l))
+        if (l != null && l != ui.thinkingLevel) {
+            ui.thinkingLevel = l
+            TaskManager.command(ui.task, JSONObject().put("id", "align-thinking").put("type", "set_thinking_level").put("level", l))
+        }
     }
 
     /**
@@ -1107,7 +1114,12 @@ object UiStore : TaskManager.Listener {
             // Extension commands consumed by pi never echo a user message.
             "prompt" -> if (data?.optString("disposition") == "handled" && !r.optString("id").startsWith("app-")) ui.echoes.removeLastOrNull()
             // set_model answers with the model itself.
-            "set_model" -> data?.optInt("contextWindow", 0)?.takeIf { it > 0 }?.let { ui.contextWindow = it }
+            "set_model" -> data?.let {
+                it.optInt("contextWindow", 0).takeIf { w -> w > 0 }?.let { w -> ui.contextWindow = w }
+                if (it.optString("id").isNotBlank()) ui.model = "${it.optString("provider")}/${it.optString("id")}"
+                // pi may switch the thinking level along with the model; read it back (align puts it right).
+                TaskManager.command(ui.task, JSONObject().put("type", "get_state"))
+            }
             "get_state" -> {
                 data?.optJSONObject("model")?.optInt("contextWindow", 0)?.takeIf { it > 0 }?.let { ui.contextWindow = it }
                 data?.optString("thinkingLevel")?.takeIf { it.isNotBlank() }?.let { ui.thinkingLevel = it }
@@ -1128,7 +1140,6 @@ object UiStore : TaskManager.Listener {
                 TaskManager.command(ui.task, JSONObject().put("type", "get_messages"))
             }
             "set_thinking_level" -> if (!r.optString("id").startsWith("align")) TaskManager.command(ui.task, JSONObject().put("type", "get_state"))
-            "set_model" -> data?.let { ui.model = "${it.optString("provider")}/${it.optString("id")}" }
             "get_commands" -> data?.optJSONArray("commands")?.let { a ->
                 commands = (0 until a.length()).map { a.getJSONObject(it) }
                     .filterNot { it.optString("name").startsWith("pimobile-") } // the app's own bridge commands

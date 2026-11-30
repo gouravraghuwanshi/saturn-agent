@@ -59,6 +59,7 @@ runtime/build-pi-bundle.sh            # official Pi from npm -> assets/pi-bundle
 runtime/build-saturn.sh               # Saturn's native tools (Rust) -> jniLibs/libx_saturn.so
 runtime/fetch-musl.sh                 # musl loader + libgcc_s for Linux musl programs -> jniLibs (sha256-verified)
 runtime/build-addons.sh               # Android builds of native add-ons extensions need (node-pty) -> assets
+python3 -I runtime/fetch-proot.py          # proot for the optional Alpine Linux (apk, python, pip...) -> jniLibs (sha256-verified)
 ./gradlew assembleRelease
 ```
 

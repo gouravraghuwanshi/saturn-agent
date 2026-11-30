@@ -160,8 +160,10 @@ private fun Card(target: ChoiceTarget, onDone: () -> Unit) {
     val own = chat?.let { UiStore.chatChoice(it) }
     // The switch is on when this chat has no choice of its own and its project has one.
     val forProject = chat == null || (own?.isEmpty == true && !proj.isEmpty)
-    val model = chat?.let { it.model ?: UiStore.wantedModel(it.task) } ?: proj.model ?: UiStore.model
-    val thinking = chat?.let { it.thinkingLevel ?: UiStore.wantedThinking(it.task) } ?: proj.thinking ?: UiStore.thinkingDefault
+    // Picking in a chat changes only that chat, unless the switch was turned on here just now.
+    var toProject by remember { mutableStateOf(false) }
+    val model = chat?.let { UiStore.wantedModel(it.task) ?: it.model } ?: proj.model ?: UiStore.model
+    val thinking = chat?.let { UiStore.wantedThinking(it.task) ?: it.thinkingLevel } ?: proj.thinking ?: UiStore.thinkingDefault
     val levels = chat?.responses?.get("get_available_thinking_levels")?.optJSONArray("levels")
         ?.let { a -> (0 until a.length()).map { a.getString(it) } }?.takeIf { it.isNotEmpty() } ?: THINKING_LEVELS
     LaunchedEffect(chat, model) { chat?.let { UiStore.rpc(it, "get_available_thinking_levels") } }
@@ -170,11 +172,11 @@ private fun Card(target: ChoiceTarget, onDone: () -> Unit) {
     fun pickModel(m: String) {
         view.buzz(android.view.HapticFeedbackConstants.CONFIRM)
         UiStore.noteRecent(m)
-        if (chat != null) UiStore.chooseInChat(chat, model = m, forProject = forProject) else UiStore.chooseForProject(dir, model = m)
+        if (chat != null) UiStore.chooseInChat(chat, model = m, forProject = toProject && forProject) else UiStore.chooseForProject(dir, model = m)
     }
     fun pickLevel(l: String) {
         view.buzz(android.view.HapticFeedbackConstants.SEGMENT_TICK)
-        if (chat != null) UiStore.chooseInChat(chat, thinking = l, forProject = forProject) else UiStore.chooseForProject(dir, thinking = l)
+        if (chat != null) UiStore.chooseInChat(chat, thinking = l, forProject = toProject && forProject) else UiStore.chooseForProject(dir, thinking = l)
     }
 
     GlowCard {
@@ -206,7 +208,7 @@ private fun Card(target: ChoiceTarget, onDone: () -> Unit) {
         // ---- scope
         if (chat != null) {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp).clickable {
-                    view.buzz(android.view.HapticFeedbackConstants.CLOCK_TICK); UiStore.setChatFollowsProject(chat, !forProject) }
+                    view.buzz(android.view.HapticFeedbackConstants.CLOCK_TICK); toProject = !forProject; UiStore.setChatFollowsProject(chat, !forProject) }
                 .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 PhIcon(PhIcons.Folder, if (forProject) Ph.Amber else Ph.Muted, 16.dp)

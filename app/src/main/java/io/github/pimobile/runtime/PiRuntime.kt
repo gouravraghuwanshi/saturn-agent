@@ -89,6 +89,11 @@ class PiRuntime private constructor(private val ctx: Context) {
 
     val node get() = File(nativeDir, "libx_node.so")
 
+    /** Optional Alpine Linux (assets/saturn-linux.sh): downloaded on first use, run through proot. */
+    val linuxRoot get() = File(ctx.filesDir, "linux/alpine")
+    /** Commands for programs installed in it (apk/pip), last on PATH so Saturn's own tools win. */
+    val linuxShims get() = File(usr, "linux-bin")
+
     private val prefs get() = ctx.getSharedPreferences("runtime", Context.MODE_PRIVATE)
 
     /**
@@ -136,7 +141,7 @@ class PiRuntime private constructor(private val ctx: Context) {
         (if (runScripts) mapOf("LD_PRELOAD" to File(nativeDir, "libpiexec.so").path) else emptyMap())
 
     private fun baseEnv(): Map<String, String> = mapOf(
-        "PATH" to "${bin.path}:/system/bin",
+        "PATH" to "${bin.path}:/system/bin:${linuxShims.path}",
         "LD_LIBRARY_PATH" to nativeDir.path,
         "HOME" to home.path,
         "TMPDIR" to tmp.path,
@@ -223,7 +228,7 @@ class PiRuntime private constructor(private val ctx: Context) {
         copyAssetDir("saturn-compat", File(usr, "lib/saturn-compat"))
         // npm finds node-gyp through this script; unpacking the app's files drops its executable bit.
         File(piRoot, "node_modules/npm/bin/node-gyp-bin/node-gyp").setExecutable(true, false)
-        val tools = listOf("jq", "fold", "pdftotext", "python", "python3", "pip", "pip3", "apt", "apt-get", "pkg")
+        val tools = listOf("jq", "fold", "pdftotext")
             .associateWith { "exec \"${File(bin, "node").path}\" \"${toolsJs.path}\" $it \"${'$'}@\"" } +
             ("pi" to "exec \"${File(bin, "node").path}\" \"${piCli.path}\" \"${'$'}@\"") +
             ("node-gyp" to "exec \"${File(bin, "node").path}\" \"${compatJs.path}\" node-gyp \"${'$'}@\"")
@@ -232,13 +237,23 @@ class PiRuntime private constructor(private val ctx: Context) {
         // scripts stay as the fallback for a build made without it.
         val saturn = File(nativeDir, "libx_saturn.so")
         val native = if (!saturn.exists()) emptySet() else shims.keys + device.keys + schedule.first +
-            listOf("jq", "fold", "python", "python3", "pip", "pip3", "apt", "apt-get", "pkg")
+            listOf("jq", "fold")
         for ((name, body) in shims + device + schedule + tools) {
             val f = File(bin, name)
             f.delete()
             if (name in native) { Os.symlink(saturn.path, f.path); continue }
             f.writeText("#!/system/bin/sh\n[ -n \"${'$'}PIMOBILE_BROWSER_URL\" ] || { echo \"$name: not running inside Saturn\" >&2; exit 1; }\n$body\n")
             f.setExecutable(true, false)
+        }
+        // Linux programs (Alpine through proot): `linux`, and apk/apt/pkg/python/pip, which set it up on first use.
+        val linux = File(bin, "linux")
+        linux.delete()
+        linux.writeText(ctx.assets.open("saturn-linux.sh").bufferedReader().readText()
+            .replace("@NATIVE@", nativeDir.path).replace("@ROOT@", linuxRoot.path).replace("@SHIMS@", linuxShims.path)
+            .replace("@SELF@", linux.path).replace("@BIN@", bin.path).replace("@HOME@", home.path))
+        linux.setExecutable(true, false)
+        for (name in listOf("apk", "apt", "apt-get", "pkg", "python", "python3", "pip", "pip3")) {
+            File(bin, name).delete(); Os.symlink(linux.path, File(bin, name).path)
         }
         // gh: downloaded on first use (see GhTool), run through the system loader.
         File(bin, "gh").apply {
@@ -313,9 +328,15 @@ class PiRuntime private constructor(private val ctx: Context) {
             |## Environment
             |A Linux-like userland on Android: bash, node, npm/npx, git, curl, ripgrep (rg: filter files with
             |--glob, not grep's --include), plus small built-ins: jq (common filters), fold, and
-            |`pdftotext file.pdf [out.txt|-]` to read PDFs. There is no python, apt/pkg or sudo: write scripts in
-            |JavaScript with node (node -e '…'; node -p '2n ** 64n' for quick maths). `npm i -g <pkg>` installs
-            |CLIs on PATH, and globally installed packages can be require()'d from any script.
+            |`pdftotext file.pdf [out.txt|-]` to read PDFs. `npm i -g <pkg>` installs CLIs on PATH, and globally
+            |installed packages can be require()'d from any script.
+            |Linux packages: Saturn has Alpine Linux on demand (downloaded on first use, ~4 MB). `apk add <pkg>`
+            |installs anything Alpine has (gcc/build-base, ffmpeg, imagemagick, sqlite, go, rust…); apt/apt-get/pkg
+            |are translated to apk. python3 and pip work (Python installs itself on first use; `pip install` works
+            |system-wide, no venv needed). Installed programs get commands of the same name on PATH; `linux <cmd>`
+            |runs anything inside Alpine and `linux` opens a shell there. These run through proot: fine for normal
+            |work, slower for very syscall-heavy jobs. Inside Alpine, ~ and the projects are at the same paths.
+            |There is no sudo (none needed: installs already work).
             |Paths: there is no /tmp (use ${'$'}TMPDIR), no /home/user (use ${'$'}HOME or ~), and /, /etc, /usr, /bin are
             |read-only (Saturn's userland is in ${'$'}PREFIX, already on PATH). Write files in the task's folder,
             |${'$'}HOME or ${'$'}TMPDIR. Call tools by name (node, bash, git), not by /usr/bin/… paths.

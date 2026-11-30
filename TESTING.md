@@ -66,6 +66,9 @@ Pi's own extension loader, inside the test app, so it sees exactly what a user's
 ### Terminal
 - Open the terminal → bash prompt. `node -v`, `git --version`, `rg --version`, `jq --version` all print versions.
 - `npm i -g cowsay && cowsay hi` → works (scripts run from app storage).
+- `python3 -c 'print(1+1)'` → first time: "setting up Alpine Linux…" then "installing Python…" (about 15 s), prints 2.
+  `pip install requests` works; `apt install ffmpeg` prints "Saturn uses Alpine Linux: apk add ffmpeg" and `ffmpeg -version` runs.
+- `linux` → opens a shell inside Alpine (`cat /etc/alpine-release`); `linux remove` deletes it (frees the space).
 
 ### Background, notifications, widgets
 - Start a long task, leave the app → notification shows progress; reply from the notification works.
@@ -115,6 +118,11 @@ Run jq to pretty-print {"a":1,"b":[2,3]} and tell me the Node, git and ripgrep v
 Schedule a routine 2 minutes from now that sends me a notification saying "routine ran".
 ```
 → close Saturn; the notification arrives about 2 minutes later.
+
+```
+Use python to make a bar chart of 3 numbers and save it as a PNG, installing whatever you need.
+```
+→ the agent runs pip/apk itself (matplotlib installs, takes a minute), and the PNG is in Artifacts.
 
 ```
 Install the pi-lens extension, then use ast_grep_search to find every function call named log in this project.

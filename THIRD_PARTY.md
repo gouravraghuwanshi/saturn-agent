@@ -17,6 +17,8 @@ Saturn's own code is Apache-2.0 (see [LICENSE](LICENSE)). The app also ships the
 | Other shared libraries pulled in by the packages above (zlib, ncurses, readline, libiconv, …) | their own licenses | https://github.com/termux/termux-packages |
 | musl libc / dynamic loader (Alpine `musl` 1.2.5), runs Linux musl programs | MIT | https://musl.libc.org |
 | libgcc_s (Alpine `libgcc` 14.2.0) | GPL-3.0 with GCC Runtime Library Exception | https://gcc.gnu.org |
+| proot (Termux build), talloc, libandroid-shmem | GPL-2.0, LGPL-3.0, BSD-3-Clause | https://github.com/termux/proot , https://talloc.samba.org , https://github.com/termux/libandroid-shmem |
+| Alpine Linux minirootfs (downloaded on first use, not in the APK) | various; see https://alpinelinux.org | https://alpinelinux.org |
 | Termux terminal-emulator and terminal-view | Apache-2.0 | https://github.com/termux/termux-app |
 | AndroidX, Jetpack Compose, CameraX | Apache-2.0 | https://developer.android.com/jetpack |
 | Inter, JetBrains Mono fonts | SIL OFL 1.1 | see [NOTICE-fonts.txt](NOTICE-fonts.txt) |

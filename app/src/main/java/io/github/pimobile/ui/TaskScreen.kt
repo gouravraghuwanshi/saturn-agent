@@ -322,13 +322,13 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
     var loginArg by remember { mutableStateOf("") }
     // pi's built-in commands, mapped to RPC, the pimobile-app extension or native screens.
     val builtins = listOf(
-        Builtin("model", "Switch model for this chat (or its project)", args = true) { a ->
-            if (a.contains('/')) { UiStore.noteRecent(a.trim()); UiStore.chooseInChat(t, model = a.trim(), forProject = UiStore.modelSource(t) == UiStore.Source.PROJECT) }
+        Builtin("model", "Switch model for this chat", args = true) { a ->
+            if (a.contains('/')) { UiStore.noteRecent(a.trim()); UiStore.chooseInChat(t, model = a.trim(), forProject = false) }
             else sheet = "model" },
-        Builtin("thinking", "Set the thinking level for this chat (or its project)", args = true) { a ->
-            if (a.isNotBlank()) UiStore.chooseInChat(t, thinking = a.trim(), forProject = UiStore.thinkingSource(t) == UiStore.Source.PROJECT) else sheet = "model" },
+        Builtin("thinking", "Set the thinking level for this chat", args = true) { a ->
+            if (a.isNotBlank()) UiStore.chooseInChat(t, thinking = a.trim(), forProject = false) else sheet = "model" },
         Builtin("effort", "Same as /thinking", args = true) { a ->
-            if (a.isNotBlank()) UiStore.chooseInChat(t, thinking = a.trim(), forProject = UiStore.thinkingSource(t) == UiStore.Source.PROJECT) else sheet = "model" },
+            if (a.isNotBlank()) UiStore.chooseInChat(t, thinking = a.trim(), forProject = false) else sheet = "model" },
         Builtin("login", "Sign in to a provider (subscriptions, API keys)", args = true) { a -> loginArg = a; sheet = "login" },
         Builtin("logout", "Remove a provider credential") { sheet = "logout" },
         Builtin("new", "Start a fresh session in this task") { UiStore.rpc(t, "new_session") },
@@ -675,7 +675,7 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                             if (t.items.isNotEmpty()) add(PullAction(PhIcons.Share, "Share", "Release to share", note = "as markdown") { shareMarkdown(ctx, t) })
                         },
                         thinking = thinkLevels?.let { ThinkingControl(t.thinkingLevel, it) { l ->
-                            UiStore.chooseInChat(t, thinking = l, forProject = UiStore.thinkingSource(t) == UiStore.Source.PROJECT) } },
+                            UiStore.chooseInChat(t, thinking = l, forProject = false) } },
                         value = input, onValue = { input = it },
                         placeholder = "Ask Saturn · task #${t.task.number}…",
                         commands = commands,

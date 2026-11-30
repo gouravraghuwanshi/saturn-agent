@@ -124,17 +124,18 @@ fun ModelSheet(task: TaskUi?, onDismiss: () -> Unit) {
 @Composable
 fun ProjectSheet(current: File, onPick: (File) -> Unit, onDismiss: () -> Unit) {
     val root = UiStore.runtime.projects
-    fun scan() = root.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }?.sortedBy { it.name.lowercase() } ?: emptyList()
+    // Only this mode's projects (General is in both); a project's other-mode chats show over there.
+    fun scan() = UiStore.projectsIn(UiStore.mode, root.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }?.sortedBy { it.name.lowercase() } ?: emptyList())
     var dirs by remember { mutableStateOf(scan()) }
     var name by remember { mutableStateOf("") }
     var armed by remember { mutableStateOf<String?>(null) } // project whose delete was tapped once
     PhSheet(onDismiss) {
-        SheetTitle("Projects", "Each project has its own tasks and artifacts.")
+        SheetTitle(if (UiStore.mode == UiStore.Mode.CODING) "Coding projects" else "Projects", "Each project has its own tasks and artifacts.")
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             items(listOf(root) + dirs, key = { it.path }) { d ->
                 val isRoot = d == root
                 val on = d.canonicalPath == current.canonicalPath
-                val tasks = UiStore.tasksIn(d)
+                val tasks = UiStore.tasksShown(d)
                 val running = tasks.count { it.status == io.github.pimobile.runtime.TaskManager.Status.RUNNING }
                 val isArmed = armed == d.path
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
@@ -163,6 +164,7 @@ fun ProjectSheet(current: File, onPick: (File) -> Unit, onDismiss: () -> Unit) {
             Box(Modifier.weight(1f)) { Field(name, { name = it.filter { c -> c.isLetterOrDigit() || c in "-_." } }, "new-project") }
             PrimaryButton("Create", enabled = name.isNotBlank() && !name.equals(io.github.pimobile.runtime.PiRuntime.GENERAL, true)) {
                 val d = File(root, name).apply { mkdirs() }
+                if (UiStore.mode == UiStore.Mode.CODING) UiStore.moveProject(d, UiStore.Mode.CODING) // made here, lives here
                 dirs = scan()
                 onPick(d); onDismiss()
             }
@@ -180,7 +182,7 @@ fun ProjectSheet(current: File, onPick: (File) -> Unit, onDismiss: () -> Unit) {
                 scope.launch {
                     val r = withContext(Dispatchers.IO) { runCatching { io.github.pimobile.runtime.GitHub.clone(repo, root) } }
                     cloning = false
-                    r.onSuccess { d -> dirs = scan(); onPick(d); onDismiss() }.onFailure { cloneError = it.message }
+                    r.onSuccess { d -> if (UiStore.mode == UiStore.Mode.CODING) UiStore.moveProject(d, UiStore.Mode.CODING); dirs = scan(); onPick(d); onDismiss() }.onFailure { cloneError = it.message }
                 }
             }
         }

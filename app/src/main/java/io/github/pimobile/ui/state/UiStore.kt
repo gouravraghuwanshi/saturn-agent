@@ -80,6 +80,8 @@ class TaskUi(val task: TaskManager.Task) {
     /** Editing your last message: the next send replaces it (and Saturn answers the new version). */
     var editingLast by mutableStateOf(false)
     var thinkingLevel by mutableStateOf<String?>(null)
+    /** Coding mode's plan mode (saturn-code extension): explore and propose, change nothing until approved. */
+    var planMode by mutableStateOf(false)
     /** The model this chat's pi is on ("provider/id"), once it has said. */
     var model by mutableStateOf<String?>(null)
     /** Stop was pressed; cleared when the run ends. */
@@ -149,10 +151,19 @@ object UiStore : TaskManager.Listener {
         applySecrets()
         loadDefaults()
         io.github.pimobile.ui.theme.Ph.amoled = prefs.getBoolean("amoled", false)
-        project = prefs.getString("project", null)?.let { File(it) }
+        io.github.pimobile.ui.theme.Ph.accentOf(prefs.getString("accent_daily", null))?.let { io.github.pimobile.ui.theme.Ph.dailyAccent = it }
+        io.github.pimobile.ui.theme.Ph.accentOf(prefs.getString("accent_code", null))?.let { io.github.pimobile.ui.theme.Ph.codeAccent = it }
+        mode = runCatching { Mode.valueOf(prefs.getString("mode", null) ?: "") }.getOrDefault(Mode.EVERYDAY)
+        // Settings a test build saved under one shared name (every chat's mode, both modes' project).
+        prefs.edit().remove("cmode:\$id").remove("project_\${mode.name}").remove("project_\${m.name}").apply()
+        project = (prefs.getString("project_${mode.name}", null) ?: prefs.getString("project", null))?.let { File(it) }
         TaskManager.tasks.forEach { ui(it) }
         TaskManager.addListener(this)
         TaskManager.startupCommands = { startupCommands(it) }
+        healAfterUpdate()
+        TaskManager.startupArgs = { t ->
+            val coding = modeOfTask(t) == Mode.CODING
+            runtime.modeArgs(coding) + if (coding && planStart.remove(t.id)) listOf("--saturn-plan") else emptyList() }
         // The open chat keeps its pi; the others end theirs after a few idle minutes (TaskManager.sweep).
         TaskManager.onScreen = { it.id == openTaskId }
         recentModels = prefs.getString("recentModels", null)?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
@@ -254,9 +265,21 @@ object UiStore : TaskManager.Listener {
 
     // ---------------------------------------------------------------- actions
 
+    /** Home's plan switch (coding mode): the next new chat starts in plan mode. */
+    var homePlan by mutableStateOf(false)
+    /** Chats whose pi should start in plan mode (read once, by [TaskManager.startupArgs]). */
+    private val planStart: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+
     fun newTask(text: String, cwd: File, images: List<Attachment> = emptyList()): TaskUi {
-        val t = TaskManager.createTask(withImages(text, images), cwd, imagesJson(images))
+        val plan = homePlan && mode == Mode.CODING
+        homePlan = false
+        // A chat started in a mode its project isn't in belongs to that mode on its own.
+        val t = TaskManager.createTask(withImages(text, images), cwd, imagesJson(images)) { task ->
+            if (projectMode(cwd) != mode) prefs.edit().putString(chatModeKey(task.id), mode.name).apply()
+            if (plan) planStart.add(task.id)
+        }
         val ui = ui(t)
+        if (plan) ui.planMode = true
         addUser(ui, withImages(text, images))
         return ui
     }
@@ -419,6 +442,11 @@ object UiStore : TaskManager.Listener {
         TaskManager.answer(ui.task, d.requestId, r)
     }
 
+    /** The colour of everyday or coding mode (Settings → Appearance). */
+    fun setAccent(m: Mode, a: io.github.pimobile.ui.theme.Ph.Accent) {
+        if (m == Mode.CODING) io.github.pimobile.ui.theme.Ph.codeAccent = a else io.github.pimobile.ui.theme.Ph.dailyAccent = a
+        prefs.edit().putString(if (m == Mode.CODING) "accent_code" else "accent_daily", a.id).apply()
+    }
     fun setAmoled(on: Boolean) { io.github.pimobile.ui.theme.Ph.amoled = on; prefs.edit().putBoolean("amoled", on).apply() }
 
     /** The app-wide default thinking level (pi's defaultThinkingLevel), or null for pi's own default. */
@@ -724,10 +752,75 @@ object UiStore : TaskManager.Listener {
 
     fun selectProject(dir: File) {
         project = dir
-        prefs.edit().putString("project", dir.path).apply()
+        prefs.edit().putString("project", dir.path).putString("project_${mode.name}", dir.path).apply()
     }
 
+    /** Every chat in a project folder, whatever its mode (counts, deleting a project). */
     fun tasksIn(dir: File) = tasks.filter { runtime.projectName(it.task.cwd) == runtime.projectName(dir) }
+    /** The chats home shows for a project: the ones in the current mode. */
+    fun tasksShown(dir: File) = tasksIn(dir).filter { modeOf(it) == mode }
+
+    // ---------------------------------------------------------------- modes
+
+    /**
+     * Saturn keeps everyday work and coding apart: each project is in one mode (everyday unless moved), a chat can
+     * be moved on its own, and home shows one mode at a time. A chat's mode picks the instructions its pi gets.
+     */
+    enum class Mode { EVERYDAY, CODING }
+
+    var mode by mutableStateOf(Mode.EVERYDAY)
+        private set
+    /** Bumped when a project or chat changes mode, so lists recompose. */
+    private var modeChanges by mutableStateOf(0)
+
+    private fun projectModeKey(dir: File) = "pmode:" + projectOf(dir).path
+    private fun chatModeKey(id: String) = "cmode:$id"
+    private fun isGeneral(dir: File) = projectOf(dir).canonicalPath == runtime.projects.canonicalPath
+
+    /** A project's mode. General belongs to both; its chats are everyday unless moved. */
+    fun projectMode(dir: File): Mode {
+        modeChanges
+        if (isGeneral(dir)) return Mode.EVERYDAY
+        return runCatching { Mode.valueOf(prefs.getString(projectModeKey(dir), null) ?: "") }.getOrDefault(Mode.EVERYDAY)
+    }
+    fun modeOfTask(task: TaskManager.Task): Mode =
+        runCatching { Mode.valueOf(prefs.getString(chatModeKey(task.id), null) ?: "") }.getOrNull() ?: projectMode(task.cwd)
+    fun modeOf(ui: TaskUi): Mode { modeChanges; return modeOfTask(ui.task) }
+
+    /** Projects home lists in a mode: General, the ones in that mode, and any with a chat moved into it. */
+    fun projectsIn(m: Mode, dirs: List<File>): List<File> = dirs.filter { d ->
+        isGeneral(d) || projectMode(d) == m || tasksIn(d).any { modeOf(it) == m }
+    }
+
+    /** Switches home to the other mode, back on the project you last used there. */
+    fun switchMode(m: Mode) {
+        if (m == mode) return
+        mode = m
+        prefs.edit().putString("mode", m.name).apply()
+        project = prefs.getString("project_${m.name}", null)?.let { File(it) }?.takeIf { it.isDirectory && projectsIn(m, listOf(it)).isNotEmpty() }
+            ?: runtime.projects
+    }
+
+    /** Moves chats to a mode. Their pi restarts with that mode's instructions at the next message. */
+    fun moveChats(list: List<TaskUi>, to: Mode) {
+        val e = prefs.edit()
+        list.forEach { ui ->
+            if (projectMode(ui.task.cwd) == to) e.remove(chatModeKey(ui.task.id)) else e.putString(chatModeKey(ui.task.id), to.name)
+        }
+        e.apply(); modeChanges++
+        list.forEach { TaskManager.reload(it.task) }
+    }
+
+    /** Moves a whole project, with all its chats, to a mode, and follows it there. */
+    fun moveProject(dir: File, to: Mode) {
+        if (isGeneral(dir)) return
+        val e = prefs.edit().putString(projectModeKey(dir), to.name)
+        val chats = tasksIn(dir)
+        chats.forEach { e.remove(chatModeKey(it.task.id)) }
+        e.apply(); modeChanges++
+        chats.forEach { TaskManager.reload(it.task) }
+        switchMode(to); selectProject(dir)
+    }
 
     /** Deletes a project folder and its task cards (pi's session files and the artifacts are kept). */
     fun deleteProject(dir: File) {
@@ -735,6 +828,61 @@ object UiStore : TaskManager.Listener {
         tasksIn(dir).forEach { delete(it) }
         Thread { dir.deleteRecursively() }.start()
         if (currentProject.canonicalFile == dir.canonicalFile) selectProject(runtime.projects)
+    }
+
+    /**
+     * Once after each install or update: start pi the way a coding chat does and, if an installed package keeps it
+     * from starting (say, a clash with a tool this version added), turn that package's extensions off before any
+     * chat runs into it. Up to three culprits; each is reported like [autoDisable] does.
+     */
+    private fun healAfterUpdate() {
+        val version = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime }.getOrDefault(0L)
+        if (prefs.getLong("healed_at", -1L) == version) return
+        Thread {
+            Thread.sleep(4000) // after the app has drawn its first screens
+            var fixed: Pair<String, String>? = null
+            for (attempt in 1..3) {
+                val err = runCatching { io.github.pimobile.store.Store.startupError(runtime) }.getOrNull() ?: break // pi starts: all good
+                val spec = io.github.pimobile.store.Store.packageInError(err) ?: break
+                if (spec in autoOff || !io.github.pimobile.store.Store.disableExtensions(runtime, spec)) break
+                autoOff += spec
+                fixed = spec to err.lineSequence().firstOrNull { it.contains("Failed to load extension") }.orEmpty().substringAfter("\": ", "").trim().take(240)
+            }
+            prefs.edit().putLong("healed_at", version).apply()
+            fixed?.let { f -> android.os.Handler(android.os.Looper.getMainLooper()).post { turnedOff = f } }
+        }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
+    }
+
+    /** A package whose extensions Saturn turned off because they stopped pi from starting: (spec, pi's reason). */
+    var turnedOff by mutableStateOf<Pair<String, String>?>(null)
+    private val autoOff = mutableSetOf<String>()
+
+    /**
+     * pi exits when any extension fails to load, which would take down every chat. So Saturn turns off the
+     * extensions of the package to blame (its skills stay), lets the chats start again, and says what it did.
+     */
+    private fun autoDisable(line: String) {
+        val spec = io.github.pimobile.store.Store.packageInError(line) ?: return
+        if (!autoOff.add(spec)) return
+        val reason = line.substringAfter("\": ", "").trim().take(240)
+        Thread {
+            val ok = io.github.pimobile.store.Store.disableExtensions(runtime, spec)
+            Thread.sleep(1500) // let the failed pi finish exiting
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (!ok) { brokenPackage = spec; return@post }
+                turnedOff = spec to reason
+                TaskManager.forgiveFailedStarts()
+                tasks.filter { it.status == Status.FAILED }.forEach { it.lastError = null; if (it.items.isEmpty()) it.historyLoaded = false }
+                lastOpened?.let { if (it.status == Status.FAILED) open(it) }
+            }
+        }.start()
+    }
+
+    fun removeTurnedOff() {
+        val spec = turnedOff?.first ?: return
+        turnedOff = null
+        if (!spec.startsWith("npm:")) return
+        Thread { runCatching { io.github.pimobile.store.Store.run(runtime, "remove", spec) {} } }.start()
     }
 
     /** An installed package whose extension stops pi from starting (seen in a task's error output). */
@@ -932,7 +1080,10 @@ object UiStore : TaskManager.Listener {
         ui.status = task.status
         ui.title = task.title
         ui.archived = task.archived
-        log?.let { io.github.pimobile.store.Store.packageInError(it) }?.let { brokenPackage = it }
+        log?.let { l ->
+            if (l.contains("Failed to load extension")) autoDisable(l)
+            else io.github.pimobile.store.Store.packageInError(l)?.let { brokenPackage = it }
+        }
         if (ui.status == Status.FAILED && log != null && ui.lastError == null && log.isNotBlank()) {
             ui.lastError = log.take(300)
         }
@@ -1064,6 +1215,7 @@ object UiStore : TaskManager.Listener {
                 else e.optJSONObject("result")?.optString("editorText")?.takeIf { it.isNotBlank() }?.let { ui.prefill = it }
                 TaskManager.command(ui.task, JSONObject().put("type", "get_messages"))
             }
+            "plan" -> ui.planMode = e.optBoolean("on")
             "reloaded" -> { commands = emptyList(); TaskManager.command(ui.task, JSONObject().put("type", "get_commands")) }
             "error" -> { retryStep.remove(ui.task.id); ui.items.add(Item.Notice(ui.key("n"), "${e.optString("scope")}: ${e.optString("message")}", true)) }
         }
@@ -1074,6 +1226,12 @@ object UiStore : TaskManager.Listener {
         val cmd = JSONObject().put("type", type)
         fields.forEach { (k, v) -> if (v != null) cmd.put(k, v) }
         TaskManager.command(ui.task, cmd)
+    }
+
+    /** Turns plan mode on or off for a coding chat (its pi gets it now, or as it starts). */
+    fun setPlan(ui: TaskUi, on: Boolean) {
+        ui.planMode = on
+        rpc(ui, "prompt", "message" to "/pimobile-plan ${if (on) "on" else "off"}", "id" to "app-${appIds++}")
     }
 
     /** Runs a hidden pimobile-app extension command in the task's pi process. */

@@ -37,6 +37,8 @@ object TaskManager {
         internal var session: PiSession? = null
         /** Last time anything was sent to or heard from its pi. */
         @Volatile internal var lastUsed = System.currentTimeMillis()
+        /** pi starts in a row that ended in a crash; at [MAX_AUTO_STARTS] only a message from you starts it again. */
+        @Volatile internal var failedStarts = 0
         /** Its pi was ended for being idle (not stopped by the user): the status stays as it was. */
         @Volatile internal var sleeping = false
     }
@@ -82,7 +84,7 @@ object TaskManager {
     val activeCount get() = tasks.count { it.status in setOf(Status.STARTING, Status.RUNNING, Status.NEEDS_INPUT) } + extraActive
 
     /** Home-screen input: every new instruction becomes a new task. */
-    fun createTask(prompt: String, cwd: File = runtime.projects, images: JSONArray? = null): Task {
+    fun createTask(prompt: String, cwd: File = runtime.projects, images: JSONArray? = null, beforeStart: (Task) -> Unit = {}): Task {
         val task = synchronized(_tasks) {
             Task(
                 id = "task-" + UUID.randomUUID().toString().take(8),
@@ -91,6 +93,7 @@ object TaskManager {
                 cwd = cwd,
             ).also { it.sessionId = UUID.randomUUID().toString(); _tasks.add(0, it) }
         }
+        beforeStart(task)
         save()
         send(task, prompt, images)
         return task
@@ -101,6 +104,7 @@ object TaskManager {
         if (task.archived) { task.archived = false; save() } // continuing it brings it back
         task.lastUsed = System.currentTimeMillis()
         io.execute {
+            task.failedStarts = 0   // you asked: try again, whatever happened before
             ensureSession(task)
             val cmd = JSONObject().put("type", "prompt").put("message", text)
             if (images != null && images.length() > 0) cmd.put("images", images)
@@ -118,6 +122,8 @@ object TaskManager {
      * sent to it (the chat's or project's model and thinking level). Failures are ignored.
      */
     @Volatile var startupCommands: ((Task) -> List<JSONObject>)? = null
+    /** Extra pi arguments for a chat (its mode's instructions and skills), read each time its pi starts. */
+    @Volatile var startupArgs: ((Task) -> List<String>)? = null
 
     // ------------------------------------------------ idle chats give their memory back
 
@@ -248,6 +254,8 @@ object TaskManager {
         "SATURN_ARTIFACTS" to runtime.artifactsFor(task.cwd).apply { mkdirs() }.path,
     )
 
+    private const val MAX_AUTO_STARTS = 3
+
     /** Synthetic record emitted after a task's pi process is up. */
     const val SESSION_STARTED = "app_session_started"
 
@@ -310,6 +318,15 @@ object TaskManager {
         emit(task, null, null)
     }
 
+    /** Restarts an idle chat's pi with its current setup (e.g. after it moved mode): ends it now, the next message starts it. */
+    fun reload(task: Task) = io.execute {
+        val s = task.session ?: return@execute
+        if (task.status != Status.IDLE) return@execute
+        task.sleeping = true
+        if (task.session === s) task.session = null
+        s.stop()
+    }
+
     /** Ends the process; the session stays on disk and can be resumed. */
     fun stop(task: Task) = io.execute {
         task.session?.stop()
@@ -321,6 +338,9 @@ object TaskManager {
      * Start pi for a chat you just opened, quietly: the status doesn't change, so the screen doesn't act as if a
      * run began (no "starting", no live Work card). A message sent meanwhile just waits its turn behind it.
      */
+    /** After a fix (a broken extension turned off): chats that gave up starting may try again. */
+    fun forgiveFailedStarts() = tasks.forEach { it.failedStarts = 0 }
+
     fun warm(task: Task) = io.execute {
         ensureSession(task, quiet = true)
         task.session?.send(JSONObject().put("type", "get_state"))
@@ -328,13 +348,24 @@ object TaskManager {
 
     private fun ensureSession(task: Task, quiet: Boolean = false) {
         if (task.session?.isAlive == true) return
+        // A chat whose pi keeps crashing on start isn't restarted by background requests forever.
+        if (task.failedStarts >= MAX_AUTO_STARTS) return
         task.sleeping = false
         task.lastUsed = System.currentTimeMillis()
         if (!quiet) setStatus(task, Status.STARTING)
         val session = PiSession(runtime, task.sessionId, task.cwd, object : PiSession.Listener {
             override fun onRecord(record: JSONObject) = handle(task, record)
-            override fun onLog(line: String) = emit(task, null, line)
+            override fun onLog(line: String) {
+                // pi's stderr: also to logcat (stays on the device), so a failed start can be diagnosed with adb.
+                android.util.Log.w("SaturnPi", "${task.id}: ${line.take(2000)}")
+                emit(task, null, line)
+            }
             override fun onExit(code: Int) {
+                if (code != 0 && !task.sleeping && task.status != Status.STOPPED) {
+                    task.failedStarts++
+                    if (task.failedStarts == MAX_AUTO_STARTS)
+                        emit(task, null, "Saturn stopped retrying after $MAX_AUTO_STARTS failed starts. Send a message to try again.")
+                }
                 if (task.session?.isAlive != true && !task.sleeping) {
                     setStatus(task, if (code == 0 || task.status == Status.STOPPED) Status.STOPPED else Status.FAILED)
                 }
@@ -343,7 +374,7 @@ object TaskManager {
         })
         task.session = session
         try {
-            session.start(envFor(task))
+            session.start(envFor(task), startupArgs?.invoke(task) ?: emptyList())
             startupCommands?.invoke(task)?.forEach { c -> runCatching { request(task, c, timeoutSec = 15) } }
             if (!quiet || task.status == Status.STARTING || task.status == Status.FAILED) setStatus(task, Status.IDLE)
             migrateSessionId(task)
@@ -379,7 +410,7 @@ object TaskManager {
         task.lastUsed = System.currentTimeMillis()
         if (r.optString("type") == "response") waiters[r.optString("id")]?.let { it.complete(r); return }
         when (r.optString("type")) {
-            "agent_start" -> setStatus(task, Status.RUNNING)
+            "agent_start" -> { task.failedStarts = 0; setStatus(task, Status.RUNNING) }
             "agent_settled" -> setStatus(task, Status.IDLE)
             // Only dialog methods block waiting for the user; the rest are fire-and-forget.
             "extension_ui_request" ->

@@ -214,7 +214,8 @@ object Store {
      * which would take down every task), or null when it answers.
      */
     fun startupError(rt: PiRuntime, timeoutMs: Long = 120_000): String? {
-        val pb = ProcessBuilder(rt.node.path, rt.piCli.path, "--mode", "rpc", "--no-session")
+        // With everything a coding chat loads, so a clash with any of Saturn's own tools shows up here too.
+        val pb = ProcessBuilder(listOf(rt.node.path, rt.piCli.path, "--mode", "rpc", "--no-session") + rt.modeArgs(coding = true))
             .directory(rt.projects).redirectErrorStream(true)
         pb.environment().putAll(rt.env() + TaskManager.sessionEnv)
         val p = pb.start()
@@ -236,12 +237,60 @@ object Store {
         return if (ok) null else out.toString().trim().ifBlank { "pi exited (${p.exitValue()})" }.take(2000)
     }
 
-    /** The npm package behind a pi "Extension \"…/node_modules/<pkg>/…\" error". */
+    /**
+     * The installed package behind a pi extension error: "npm:<pkg>", or "file:<path>" for a loose file in
+     * ~/.pi/agent/extensions. When the failing extension is one of Saturn's own (a tool clash), the package it
+     * clashed with is the one named. Null when it isn't something the user installed.
+     */
     fun packageInError(text: String): String? {
-        val path = Regex("Extension \"([^\"]+)\" error").find(text)?.groupValues?.get(1) ?: return null
-        val m = Regex("/node_modules/((?:@[^/]+/)?[^/]+)/").find(path) ?: return null
-        return "npm:" + m.groupValues[1]
+        val m = Regex("(?:Extension|Failed to load extension) \"([^\"]+)\"").find(text) ?: return null
+        var path = m.groupValues[1]
+        if (isBuiltin(path)) path = Regex("conflicts with (\\S+)").find(text)?.groupValues?.get(1)?.trimEnd('.', ',') ?: return null
+        if (isBuiltin(path)) return null
+        Regex("/node_modules/((?:@[^/]+/)?[^/]+)/").find(path)?.let { return "npm:" + it.groupValues[1] }
+        return if (path.contains("/.pi/agent/extensions/")) "file:" + path else "path:" + path
     }
+
+    /** Whether the package [src] in settings.json (git or a local folder) is where the file [path] lives. */
+    private fun ownsPath(rt: PiRuntime, src: String, path: String): Boolean {
+        if (src.startsWith("npm:")) return false
+        if (src.startsWith("git:") || src.startsWith("https://") || src.startsWith("http://") || src.startsWith("ssh://")) {
+            val repo = src.substringBefore('#').trimEnd('/').removeSuffix(".git").substringAfterLast('/').substringBeforeLast('@')
+            return path.contains("/.pi/agent/git/") && path.contains("/$repo/")
+        }
+        val dir = File(src.removePrefix("file:")).let { if (it.isAbsolute) it else File(rt.home, ".pi/agent/$src") }
+        return runCatching { path.startsWith(dir.canonicalPath + "/") }.getOrDefault(false)
+    }
+
+    private fun isBuiltin(path: String) = path.contains("/usr/share/saturn-ext/") ||
+        listOf("pimobile-browser.js", "pimobile-app.js", "saturn-core.js").any { path.endsWith("/.pi/agent/extensions/$it") }
+
+    /**
+     * Turns off what [spec] adds as pi extensions (its skills and prompts stay), so pi can start again. A package
+     * entry in settings.json gets `"extensions": []`; a loose extension file is renamed to `.off`.
+     */
+    fun disableExtensions(rt: PiRuntime, spec: String): Boolean = runCatching {
+        if (spec.startsWith("file:")) {
+            val f = File(spec.removePrefix("file:"))
+            val dir = generateSequence(f) { it.parentFile }.firstOrNull { it.parentFile?.name == "extensions" } ?: f
+            return dir.renameTo(File(dir.path + ".off"))
+        }
+        val file = File(rt.home, ".pi/agent/settings.json")
+        val json = JSONObject(file.readText())
+        val arr = json.optJSONArray("packages") ?: return false
+        var changed = false
+        for (i in 0 until arr.length()) {
+            val e = arr.get(i)
+            val src = when (e) { is String -> e; is JSONObject -> e.optString("source"); else -> continue }
+            val bare = src.substringBeforeLast('@').let { b -> if (b == "npm:" || b.isEmpty()) src else b }
+            val match = if (spec.startsWith("path:")) ownsPath(rt, src, spec.removePrefix("path:")) else bare == spec || src == spec
+            if (!match) continue
+            arr.put(i, (e as? JSONObject ?: JSONObject().put("source", src)).put("extensions", org.json.JSONArray()))
+            changed = true
+        }
+        if (changed) file.writeText(json.toString(2))
+        changed
+    }.getOrDefault(false)
 
     private fun exec(rt: PiRuntime, action: String, spec: String, onLine: (String) -> Unit): Int {
         rt.prepare()

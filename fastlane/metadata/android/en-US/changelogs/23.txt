@@ -1,0 +1,1 @@
+Saturn 1.2.2. Two modes: Daily (documents, research, memory) and Code (plan first, task list, helpers, save points), each with its own colour. Real PDF, Word, Excel and slide skills. Web search, memory and past-chat search. Installs anything through a small Alpine Linux. Add-ons that would stop Saturn from starting are now switched off automatically.

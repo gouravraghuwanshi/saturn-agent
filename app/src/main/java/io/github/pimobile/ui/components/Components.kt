@@ -378,6 +378,7 @@ fun ToolPanel(tools: List<Item.Tool>) {
 /** Shown when an installed package keeps pi from starting: name it and offer the fix. */
 @androidx.compose.runtime.Composable
 fun BrokenPackageBanner(modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier) {
+    io.github.pimobile.ui.state.UiStore.turnedOff?.let { (spec, reason) -> TurnedOffBanner(spec, reason, modifier); return }
     val spec = io.github.pimobile.ui.state.UiStore.brokenPackage ?: return
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
     androidx.compose.foundation.layout.Column(
@@ -391,5 +392,32 @@ fun BrokenPackageBanner(modifier: androidx.compose.ui.Modifier = androidx.compos
         Text(if (busy) "Removing…" else "Remove ${spec.removePrefix("npm:")}", style = Ph.title.copy(fontSize = 14.sp, color = Ph.AmberInk),
             modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).background(Ph.Amber)
                 .clickable(enabled = !busy) { io.github.pimobile.ui.state.UiStore.removeBroken() }.padding(horizontal = 16.dp, vertical = 10.dp))
+    }
+}
+
+/** Saturn turned off an add-on's extensions because pi couldn't start with them: say which, and why. */
+@androidx.compose.runtime.Composable
+private fun TurnedOffBanner(spec: String, reason: String, modifier: androidx.compose.ui.Modifier) {
+    val name = when {
+        spec.startsWith("npm:") -> spec.removePrefix("npm:")
+        spec.startsWith("file:") -> spec.substringAfterLast("/.pi/agent/extensions/")
+        else -> spec.removePrefix("path:").substringBeforeLast("/extensions/").substringAfterLast('/')
+    }
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+    androidx.compose.foundation.layout.Column(
+        modifier.fillMaxWidth().clip(shape).background(Ph.AmberWash).border(1.dp, Ph.AmberLine, shape).padding(14.dp),
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Turned off $name", style = Ph.title.copy(fontSize = 14.sp, color = Ph.Amber))
+        Text("It stopped Saturn from starting, so Saturn switched its extension off and carried on." +
+            (if (reason.isNotBlank()) " ($reason)" else ""), style = Ph.body.copy(fontSize = 13.sp), maxLines = 5)
+        androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+            if (spec.startsWith("npm:")) Text("Remove it", style = Ph.title.copy(fontSize = 14.sp, color = Ph.AmberInk),
+                modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).background(Ph.Amber)
+                    .clickable { io.github.pimobile.ui.state.UiStore.removeTurnedOff() }.padding(horizontal = 16.dp, vertical = 10.dp))
+            Text("OK", style = Ph.title.copy(fontSize = 14.sp, color = Ph.TextSoft),
+                modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).border(1.dp, Ph.Line, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .clickable { io.github.pimobile.ui.state.UiStore.turnedOff = null }.padding(horizontal = 16.dp, vertical = 10.dp))
+        }
     }
 }

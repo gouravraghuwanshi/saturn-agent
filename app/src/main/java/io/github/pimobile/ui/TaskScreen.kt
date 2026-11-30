@@ -676,6 +676,8 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                         },
                         thinking = thinkLevels?.let { ThinkingControl(t.thinkingLevel, it) { l ->
                             UiStore.chooseInChat(t, thinking = l, forProject = false) } },
+                        // Coding chats: plan first (read-only, then a plan to approve).
+                        leading = { if (UiStore.modeOf(t) == UiStore.Mode.CODING) PlanChip(t.planMode) { UiStore.setPlan(t, !t.planMode) } },
                         value = input, onValue = { input = it },
                         placeholder = "Ask Saturn · task #${t.task.number}…",
                         commands = commands,

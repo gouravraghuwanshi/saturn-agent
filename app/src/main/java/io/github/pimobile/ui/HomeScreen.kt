@@ -167,7 +167,7 @@ fun HomeScreen(
     val project = projectDir.path
     val isGeneral = projectDir.canonicalPath == UiStore.runtime.projects.canonicalPath
     val projectLabel = if (isGeneral) "General" else projectDir.name
-    val projectTasks = UiStore.tasksIn(projectDir)
+    val projectTasks = UiStore.tasksShown(projectDir)
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     // Two pages under Saturn: tasks and routines. Swipe Saturn (or tap the dots) to switch; it remembers.
     var page by rememberSaveable { mutableStateOf(UiStore.homePage) }
@@ -175,9 +175,8 @@ fun HomeScreen(
     var routineEdit by remember { mutableStateOf<io.github.pimobile.runtime.Scheduler.Job?>(null) }
     val showList = projectTasks.isNotEmpty() || page == 1
     var showArchived by rememberSaveable { mutableStateOf(false) }
-    val spent = projectTasks.sumOf { it.cost }
     // Work going on in other projects stays visible from here.
-    val elsewhere = UiStore.tasks.count { it.status in ACTIVE } - projectTasks.count { it.status in ACTIVE }
+    val elsewhere = UiStore.tasks.count { it.status in ACTIVE && UiStore.modeOf(it) == UiStore.mode } - projectTasks.count { it.status in ACTIVE }
 
     // Read the chats you're likely to open next, quietly, once home has settled.
     LaunchedEffect(projectTasks.size, project) {
@@ -333,6 +332,13 @@ fun HomeScreen(
                             if (selected.size < visibleIds.size) { selected.clear(); selected.addAll(visibleIds) } else selected.clear()
                         }.padding(vertical = 2.dp))
                 }
+                // Move the selected chats to the other mode (their project stays where it is).
+                val to = UiStore.mode.other()
+                IconBox(PhIcons.Swap, "Move to ${to.label}") {
+                    val n = selected.size
+                    UiStore.moveChats(UiStore.tasks.filter { it.task.id in selected }, to); selected.clear()
+                    toast(if (n == 1) "Moved 1 chat to ${to.label}" else "Moved $n chats to ${to.label}")
+                }
                 IconBox(PhIcons.Share, "Export selected") {
                     exportTo.launch("saturn-tasks-" + java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date()) + ".zip")
                 }
@@ -378,16 +384,18 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PhIcon(PhIcons.Folder, Ph.Amber, 16.dp)
                     Text(projectLabel, style = Ph.mono.copy(color = Ph.Text, fontWeight = FontWeight.SemiBold), maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp))
                     PhIcon(PhIcons.Chevron, Ph.Muted, 14.dp)
                 }
                 // Until it's been used once: the chip also holds the project's model and thinking level.
-                if (UiStore.hasCredentials || io.github.pimobile.ui.state.Control.signedIn.isNotEmpty())
-                    Hint("hold-project", "hold for model & thinking", modifier = Modifier.padding(start = 8.dp))
-                Spacer(Modifier.weight(1f))
-                if (elsewhere > 0) Text("$elsewhere running elsewhere", style = Ph.monoSmall.copy(color = Ph.Amber),
-                    modifier = Modifier.clickable { sheet = "project" })
-                else if (spent >= 0.005) Text(String.format(Locale.US, "$%.2f spent", spent), style = Ph.monoSmall)
+                Box(Modifier.weight(1f)) {
+                    // Chats working in other projects of this mode: tap to see where.
+                    if (elsewhere > 0) Text("$elsewhere running", style = Ph.monoSmall.copy(color = UiStore.mode.tint), maxLines = 1,
+                        modifier = Modifier.align(Alignment.CenterEnd).clickable { sheet = "project" }.padding(horizontal = 8.dp, vertical = 6.dp))
+                    else if (UiStore.hasCredentials || io.github.pimobile.ui.state.Control.signedIn.isNotEmpty())
+                        Hint("hold-project", "hold for model & thinking", modifier = Modifier.padding(start = 8.dp))
+                }
+                ModeToggle()
             }
             // ---- tasks
             if (!showList) ProjectRow(Modifier.padding(start = 16.dp, end = 20.dp, bottom = 12.dp))
@@ -527,7 +535,8 @@ fun HomeScreen(
                 thinking = UiStore.projectChoice(projectDir).thinking.let { own ->
                     ThinkingControl(own ?: UiStore.thinkingDefault, THINKING_LEVELS) {
                         if (own != null) UiStore.chooseForProject(projectDir, thinking = it) else UiStore.setThinking(null, it) } },
-                placeholder = "Ask Saturn to do something…",
+                placeholder = if (UiStore.mode == UiStore.Mode.CODING) (if (UiStore.homePlan) "What should we plan?" else "What are we building?") else "Ask Saturn to do something…",
+                leading = { if (UiStore.mode == UiStore.Mode.CODING) PlanChip(UiStore.homePlan) { UiStore.homePlan = !UiStore.homePlan } },
                 commands = commands,
                 onSend = { text ->
                     input = TextFieldValue("")

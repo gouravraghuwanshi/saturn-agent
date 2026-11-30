@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.pimobile.ui.state.buzz
 import io.github.pimobile.device.Device
 import io.github.pimobile.runtime.Computers
 import io.github.pimobile.runtime.Diagnostics
@@ -69,6 +71,9 @@ fun SettingsSheet(onDismiss: () -> Unit) {
                     tint = Ph.Amber, subColor = if (signedIn.isEmpty()) Ph.Amber else Ph.TextBody) { open = "login" }
                 Divider()
                 Item(PhIcons.Sparkle, "Default model", UiStore.model?.substringAfter('/') ?: "Chosen automatically", tint = Ph.Amber) { open = "model" }
+                Divider()
+                Item(PhIcons.Book, "Memory", if (Memory.on) Memory.items().size.let { n -> if (n == 0) "Nothing remembered yet" else "$n thing${if (n == 1) "" else "s"} Saturn remembers about you" } else "Off",
+                    tint = Ph.Amber) { open = "memory" }
                 Divider()
                 Item(PhIcons.Clock, "Usage", "What you've spent and how many tokens, by model and task", tint = Ph.Amber) { UiStore.openRequest = USAGE; onDismiss() }
                 Divider()
@@ -113,6 +118,9 @@ fun SettingsSheet(onDismiss: () -> Unit) {
 
             Group("Appearance") {
                 Toggle(PhIcons.Sparkle, "Pure black", "True black, saves battery", Ph.amoled) { UiStore.setAmoled(it) }
+                Divider()
+                AccentPicker(UiStore.Mode.EVERYDAY)
+                AccentPicker(UiStore.Mode.CODING)
             }
 
             Group("Your data") {
@@ -143,6 +151,7 @@ fun SettingsSheet(onDismiss: () -> Unit) {
         "login" -> LoginSheet { open = null }
         "model" -> ModelSheet(null) { open = null }
         "voice" -> VoiceSheet { open = null }
+        "memory" -> MemorySheet { open = null }
         "github" -> GitHubSheet { open = null }
         "computers" -> ComputersSheet { open = null }
         "permissions" -> PermissionsSheet { open = null }
@@ -331,4 +340,88 @@ private fun Toggle(icon: ImageVector, title: String, sub: String, checked: Boole
             checkedTrackColor = Ph.Amber, checkedThumbColor = Ph.AmberInk,
             uncheckedTrackColor = Ph.Chip, uncheckedThumbColor = Ph.Muted, uncheckedBorderColor = Ph.LineStrong))
     }) { onChange(!checked) }
+}
+
+// ------------------------------------------------------------------- memory
+
+/** What Saturn remembers about you across chats (~/.saturn/memory.md, written by the saturn-core extension). */
+object Memory {
+    private val dir get() = java.io.File(UiStore.runtime.home, ".saturn")
+    private val file get() = java.io.File(dir, "memory.md")
+    private val off get() = java.io.File(dir, "memory-off")
+    var on: Boolean
+        get() = !off.exists()
+        set(v) { dir.mkdirs(); if (v) off.delete() else off.writeText("off\n") }
+    fun items(): List<String> = runCatching { file.readLines() }.getOrDefault(emptyList())
+        .map { it.removePrefix("- ").trim() }.filter { it.isNotEmpty() }
+    fun save(items: List<String>) { dir.mkdirs(); file.writeText(items.joinToString("") { "- $it\n" }) }
+}
+
+@Composable
+private fun MemorySheet(onDismiss: () -> Unit) {
+    var on by remember { mutableStateOf(Memory.on) }
+    var items by remember { mutableStateOf(Memory.items()) }
+    PhSheet(onDismiss) {
+        SheetTitle("Memory", "Things Saturn remembers about you, in every chat. It saves them when you share something " +
+            "lasting or ask it to remember; ask it to forget, or delete them here.")
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            Group(null) {
+                Toggle(PhIcons.Book, "Remember things about me", "Off: nothing is saved or used", on) { on = it; Memory.on = it }
+            }
+            if (on) {
+                if (items.isEmpty()) Text("Nothing yet. Try telling Saturn: \"remember that I prefer short answers\".",
+                    style = Ph.monoSmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+                else Group("Remembered") {
+                    items.forEachIndexed { i, fact ->
+                        if (i > 0) Divider()
+                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(fact, style = Ph.body.copy(fontSize = 14.sp, color = Ph.Text), modifier = Modifier.weight(1f).padding(vertical = 10.dp))
+                            Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Forget: $fact") {
+                                items = items - fact; Memory.save(items)
+                            }, contentAlignment = Alignment.Center) { PhIcon(PhIcons.Close, Ph.Muted, 16.dp, "Forget") }
+                        }
+                    }
+                }
+                if (items.isNotEmpty()) Text("Forget everything", style = Ph.monoSmall.copy(color = Ph.Red),
+                    modifier = Modifier.padding(start = 12.dp, top = 6.dp).clip(RoundedCornerShape(8.dp))
+                        .clickable { items = emptyList(); Memory.save(items) }.padding(horizontal = 8.dp, vertical = 8.dp))
+            }
+        }
+    }
+}
+
+/** A row of colour dots for one mode. Picking one shows it right away (switching to that mode if needed). */
+@Composable
+private fun AccentPicker(m: UiStore.Mode) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val current = if (m == UiStore.Mode.CODING) Ph.codeAccent else Ph.dailyAccent
+    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(if (m == UiStore.Mode.CODING) "Code colour" else "Daily colour", style = Ph.title.copy(fontSize = 14.sp))
+            Text("  ${current.name}", style = Ph.monoSmall)
+        }
+        androidx.compose.foundation.lazy.LazyRow(Modifier.padding(top = 10.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+            items(Ph.ACCENTS.size) { i ->
+                val a = Ph.ACCENTS[i]
+                val on = a.id == current.id
+                val c = androidx.compose.ui.graphics.Color(if (Ph.paper) a.page else a.dark)
+                androidx.compose.foundation.layout.Box(
+                    Modifier.size(34.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                        .border(2.dp, if (on) c else androidx.compose.ui.graphics.Color.Transparent, androidx.compose.foundation.shape.CircleShape)
+                        .clickable(onClickLabel = "${a.name} for ${if (m == UiStore.Mode.CODING) "Code" else "Daily"}") {
+                            view.buzz(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                            UiStore.setAccent(m, a); UiStore.switchMode(m)
+                        }
+                        .padding(if (on) 5.dp else 3.dp),
+                    contentAlignment = androidx.compose.ui.Alignment.Center,
+                ) {
+                    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(androidx.compose.ui.graphics.Brush.radialGradient(listOf(
+                            androidx.compose.ui.graphics.lerp(c, androidx.compose.ui.graphics.Color.White, 0.25f), c))))
+                }
+            }
+        }
+    }
 }

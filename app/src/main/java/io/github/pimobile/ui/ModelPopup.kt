@@ -219,6 +219,20 @@ private fun Card(target: ChoiceTarget, onDone: () -> Unit) {
                 Toggle(forProject)
             }
         }
+        // ---- mode: a project moves, with all its chats, between everyday and coding (General stays in both)
+        if (chat == null && dir.canonicalPath != UiStore.runtime.projects.canonicalPath) {
+            val to = UiStore.projectMode(dir).other()
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp).clickable {
+                    view.buzz(android.view.HapticFeedbackConstants.CONFIRM); UiStore.moveProject(dir, to); onDone() }
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PhIcon(PhIcons.Swap, to.tint, 16.dp)
+                Column(Modifier.weight(1f)) {
+                    Text("Move to ${to.label}", style = Ph.body.copy(fontSize = 14.sp, color = Ph.Text))
+                    Text("$projectName and all its chats", style = Ph.monoSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
         val canReset = if (chat != null) own?.isEmpty == false || (forProject && !proj.isEmpty) else !proj.isEmpty
         if (canReset) Text(if (chat != null && !forProject && !proj.isEmpty) "Use $projectName's choice" else "Back to my default",
             style = Ph.monoSmall.copy(color = Ph.Amber),

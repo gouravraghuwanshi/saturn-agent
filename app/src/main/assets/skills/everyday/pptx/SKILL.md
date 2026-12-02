@@ -1,6 +1,6 @@
 ---
 name: pptx
-description: "Use this skill any time a .pptx or .potx file is involved in any way — as input, output, or both. This includes: creating slide decks, pitch decks, or presentations as PowerPoint (.pptx) files; reading, parsing, or extracting text from any .pptx or .potx file (even if the extracted content will be used elsewhere, like in an email, summary, or creating a different type of slide deck); editing, modifying, or updating existing presentations; combining or splitting slide files; working with templates (.potx), layouts, speaker notes, or comments. Trigger whenever the user asks for a PowerPoint or .pptx file, or references a .pptx or .potx filename, regardless of what they plan to do with the content afterward."
+description: "Any time a .pptx/.potx is input or output: create slide decks or presentations, read or extract text from one, edit, combine or split decks, templates, layouts, speaker notes, comments. Use whenever the user asks for PowerPoint/slides as a file or names a .pptx."
 license: Apache-2.0 (LICENSE.txt). Adapted for Saturn; see NOTICE.md
 ---
 

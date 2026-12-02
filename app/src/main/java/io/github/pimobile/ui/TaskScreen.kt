@@ -1163,8 +1163,8 @@ private fun markWork(workAt: FloatArray, c: androidx.compose.ui.layout.LayoutCoo
 private fun Working(t: TaskUi) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PulseDot(Ph.Amber, 7)
-        Text(when { t.stopping -> "stopping…"; t.status == Status.STARTING -> "starting Saturn"
-            t.runStartedAt == null && t.sentAt != null -> "waiting for the model…"; else -> "working · ${elapsed(t.runStartedAt)}" }, style = Ph.mono.copy(color = Ph.Muted))
+        Text(when { t.stopping -> "stopping…"; t.status == Status.STARTING && !io.github.pimobile.runtime.TaskManager.isLive(t.task) -> "starting Saturn"
+            t.status == Status.STARTING || (t.runStartedAt == null && t.sentAt != null) -> "waiting for the model…"; else -> "working · ${elapsed(t.runStartedAt)}" }, style = Ph.mono.copy(color = Ph.Muted))
         BlinkCursor()
     }
 }

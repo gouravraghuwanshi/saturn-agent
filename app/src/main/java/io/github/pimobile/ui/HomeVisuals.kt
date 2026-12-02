@@ -201,7 +201,7 @@ fun LiquidCard(t: TaskUi, leading: @Composable RowScope.() -> Unit, modifier: Mo
         val step = when {
             page != null -> "◉ " + page.url.removePrefix("https://").takeIf { !it.startsWith("data:") }.orEmpty()
             tool != null && tool.state == ToolState.RUNNING -> "${tool.name}  ${toolTarget(tool.name, tool.args)}"
-            t.status == Status.STARTING -> "starting Saturn…"
+            t.status == Status.STARTING -> if (io.github.pimobile.runtime.TaskManager.isLive(t.task)) "waiting for the model…" else "starting Saturn…"
             else -> (t.items.lastOrNull { it is Item.Assistant } as? Item.Assistant)?.text?.lines()?.lastOrNull { it.isNotBlank() }?.trim()
                 ?: tool?.let { "${it.name}  ${toolTarget(it.name, it.args)}" } ?: "thinking…"
         }

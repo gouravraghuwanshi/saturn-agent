@@ -354,7 +354,7 @@ fun HomeScreen(
             // ---- header (a selection bar while tasks are selected)
             if (selecting) Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                IconBox(PhIcons.Close, "Clear selection") { selected.clear() }
+                IconBox(PhIcons.Close, "Clear selection", hint = "Stop selecting") { selected.clear() }
                 Column(Modifier.weight(1f)) {
                     // Compact, so it fits beside five buttons: the count, and "all"/"none" under it.
                     Text("${selected.size}", maxLines = 1, style = Ph.mono.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ph.Text))
@@ -366,7 +366,7 @@ fun HomeScreen(
                 }
                 // Move the selected chats to the other mode (their project stays where it is).
                 val to = UiStore.mode.other()
-                IconBox(PhIcons.Swap, "Move to ${to.label}") {
+                IconBox(PhIcons.Swap, "Move to ${to.label}", hint = "Moves the selected chats to ${to.label} mode") {
                     val n = selected.size
                     UiStore.moveChats(UiStore.tasks.filter { it.task.id in selected }, to); selected.clear()
                     toast(if (n == 1) "Moved 1 chat to ${to.label}" else "Moved $n chats to ${to.label}")
@@ -374,15 +374,16 @@ fun HomeScreen(
                 // Archive the selected chats (or bring them back, when they're all archived already).
                 val chosen = UiStore.tasks.filter { it.task.id in selected }
                 val restore = chosen.isNotEmpty() && chosen.all { it.archived }
-                IconBox(PhIcons.Archive, if (restore) "Restore selected" else "Archive selected") {
+                IconBox(PhIcons.Archive, if (restore) "Restore selected" else "Archive selected",
+                    hint = if (restore) "Brings them back from Archived" else "Tucks them into Archived, out of the way") {
                     val n = chosen.size
                     chosen.forEach { UiStore.setArchived(it, !restore, undoable = false) }; selected.clear()
                     toast(if (restore) (if (n == 1) "Restored 1 chat" else "Restored $n chats") else (if (n == 1) "Archived 1 chat" else "Archived $n chats"))
                 }
-                IconBox(PhIcons.Share, "Export selected") {
+                IconBox(PhIcons.Share, "Export selected", hint = "Saves them as a .zip you can import later") {
                     exportTo.launch("saturn-tasks-" + java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date()) + ".zip")
                 }
-                IconBox(PhIcons.Trash, "Delete selected") {
+                IconBox(PhIcons.Trash, "Delete selected", hint = "Deletes them (you can undo for a moment)") {
                     UiStore.deleteManyWithUndo(UiStore.tasks.filter { it.task.id in selected }); selected.clear()
                 }
             } else Row(Modifier.padding(start = 10.dp + (4 * collapse).dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
@@ -394,7 +395,7 @@ fun HomeScreen(
                 }
                 Column(Modifier.weight(1f).clickable { sheet = if (UiStore.projectChoice(projectDir).model != null) "projectModel" else "model" }) {
                     // The wordmark in the app's own mono face, tracked out, with a faint phosphor glow (none on paper).
-                    Text("SATURN", style = Ph.mono.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Ph.Text,
+                    Text("SATURN", maxLines = 1, softWrap = false, style = Ph.mono.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Ph.Text,
                         letterSpacing = 0.32.em, shadow = if (Ph.paper) null else androidx.compose.ui.graphics.Shadow(Ph.Amber.copy(alpha = 0.55f), blurRadius = 14f)))
                     val projChoice = UiStore.projectChoice(projectDir)
                     val label = io.github.pimobile.ui.state.modelLabel(projChoice.model ?: UiStore.model)
@@ -405,11 +406,10 @@ fun HomeScreen(
                     }, style = Ph.monoSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) else Text(if (UiStore.hasCredentials || io.github.pimobile.ui.state.Control.signedIn.isNotEmpty()) "auto model" else "not signed in · /login",
                         style = Ph.monoSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                IconBox(PhIcons.Clock, if (page == 1) "Back to tasks" else "Routines", on = page == 1) {
+                IconBox(PhIcons.Clock, if (page == 1) "Back to tasks" else "Routines", on = page == 1,
+                    hint = if (page == 1) "Show your chats again" else "Tasks Saturn runs on a schedule") {
                     page = 1 - page; hostView.buzz(android.view.HapticFeedbackConstants.SEGMENT_TICK) }
-                IconBox(PhIcons.Chart, "Usage") { onUsage() }
-                IconBox(PhIcons.Cube, "Extension store") { onStore() }
-                IconBox(PhIcons.Settings, "Settings") { sheet = "settings" }
+                IconBox(PhIcons.Settings, "Settings", hint = "Models, sign-in, look and more") { sheet = "settings" }
             }
 
 
@@ -601,7 +601,7 @@ fun HomeScreen(
         "resume" -> ResumeSheet(onOpen = { onOpen(it) }) { sheet = null }
         "changelog" -> ChangelogSheet { sheet = null }
         "saturn" -> SaturnSheet(
-            onTerminal = onTerminal, onArtifacts = onArtifacts, onStore = onStore,
+            onTerminal = onTerminal, onArtifacts = onArtifacts, onStore = onStore, onUsage = onUsage,
             onImport = { importFrom.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "application/json", "*/*")) },
             onSelect = { projectTasks.firstOrNull { !it.hidden }?.let { selected.add(it.task.id) } },
             onScheduled = { page = 1; sheet = null },
@@ -613,7 +613,7 @@ fun HomeScreen(
 
 /** Tapping the Saturn mark: the app's own places, away from the task list. */
 @Composable
-private fun SaturnSheet(onTerminal: () -> Unit, onArtifacts: () -> Unit, onStore: () -> Unit,
+private fun SaturnSheet(onTerminal: () -> Unit, onArtifacts: () -> Unit, onStore: () -> Unit, onUsage: () -> Unit,
                         onImport: () -> Unit, onSelect: () -> Unit, onScheduled: () -> Unit, onDismiss: () -> Unit) {
     val artifacts = remember { UiStore.runtime.artifacts.walkTopDown().maxDepth(2).count { it.isFile && !it.name.startsWith(".") } }
     PhSheet(onDismiss) {
@@ -632,6 +632,7 @@ private fun SaturnSheet(onTerminal: () -> Unit, onArtifacts: () -> Unit, onStore
             Triple(PhIcons.Sparkle, "Artifacts", "Files Saturn made for you") to onArtifacts,
             Triple(PhIcons.Terminal, "Terminal", "bash · npm · git · node") to onTerminal,
             Triple(PhIcons.Clock, "Routines", io.github.pimobile.runtime.Scheduler.jobs.size.let { if (it == 0) "Saturn on a schedule" else "$it ${if (it == 1) "routine" else "routines"}" }) to onScheduled,
+            Triple(PhIcons.Chart, "Usage", "What the AI has cost, and tokens") to onUsage,
             Triple(PhIcons.Cube, "Extension store", "Packages from pi.dev") to onStore,
             Triple(PhIcons.Check, "Select tasks", "Export or delete several") to onSelect,
             Triple(PhIcons.Import, "Import tasks", "From a Saturn export or pi session") to onImport,
@@ -651,13 +652,42 @@ private fun SaturnSheet(onTerminal: () -> Unit, onArtifacts: () -> Unit, onStore
 }
 
 @Composable
-fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, on: Boolean = false, onClick: () -> Unit) {
+fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, on: Boolean = false, hint: String? = null,
+            onClick: () -> Unit) {
+    // Hold it to see what it does: a small label pops up under the button for a moment.
+    var showLabel by remember { mutableStateOf(false) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    LaunchedEffect(showLabel) { if (showLabel) { kotlinx.coroutines.delay(2200); showLabel = false } }
     Box(
         Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(if (on) Ph.AmberWash else androidx.compose.ui.graphics.Color.Transparent)
             .border(1.dp, if (on) Ph.AmberLine else Ph.Line, RoundedCornerShape(12.dp))
-            .clickable(onClickLabel = description) { onClick() },
+            .combinedClickable(onClickLabel = description, onLongClickLabel = "What this does",
+                onLongClick = { haptics.buzz(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); showLabel = true }) { onClick() },
         contentAlignment = Alignment.Center,
-    ) { PhIcon(icon, if (on) Ph.Amber else Ph.TextSoft, 20.dp, description) }
+    ) {
+        PhIcon(icon, if (on) Ph.Amber else Ph.TextSoft, 20.dp, description)
+        if (showLabel) androidx.compose.ui.window.Popup(
+            popupPositionProvider = remember { BelowAnchor() },
+            onDismissRequest = { showLabel = false },
+        ) {
+            Column(Modifier.widthIn(max = 220.dp).clip(RoundedCornerShape(12.dp)).background(Ph.Raised)
+                .border(1.dp, Ph.LineStrong, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text(description, style = Ph.body.copy(fontSize = 13.5.sp, color = Ph.Text, fontWeight = FontWeight.SemiBold))
+                hint?.let { Text(it, style = Ph.monoSmall.copy(color = Ph.TextSoft)) }
+            }
+        }
+    }
+}
+
+/** Places a popup just under its anchor, kept on screen, nudged in from the edges. */
+private class BelowAnchor : androidx.compose.ui.window.PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
+                                   layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize): androidx.compose.ui.unit.IntOffset {
+        val margin = 24
+        val x = (anchorBounds.center.x - popupContentSize.width / 2).coerceIn(margin, (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin))
+        val y = anchorBounds.bottom + 16
+        return androidx.compose.ui.unit.IntOffset(x, y)
+    }
 }
 
 @Composable

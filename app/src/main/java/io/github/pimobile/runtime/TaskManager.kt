@@ -105,11 +105,15 @@ object TaskManager {
         task.lastUsed = System.currentTimeMillis()
         io.execute {
             task.failedStarts = 0   // you asked: try again, whatever happened before
+            val running = task.status == Status.RUNNING
+            // From sending until the run starts the chat counts as busy ("starting"), so Home's card and the
+            // chat don't flash idle in between (pi up, model not answered yet).
+            if (!running && task.status != Status.NEEDS_INPUT) { awaiting.add(task.id); setStatus(task, Status.STARTING); expireAwaiting(task) }
             ensureSession(task)
             val cmd = JSONObject().put("type", "prompt").put("message", text)
             if (images != null && images.length() > 0) cmd.put("images", images)
             // While a run is active pi requires a queueing mode; steer = after current step.
-            if (task.status == Status.RUNNING) cmd.put("streamingBehavior", "steer")
+            if (running) cmd.put("streamingBehavior", "steer")
             task.session?.send(cmd)
         }
     }
@@ -376,7 +380,7 @@ object TaskManager {
         try {
             session.start(envFor(task), startupArgs?.invoke(task) ?: emptyList())
             startupCommands?.invoke(task)?.forEach { c -> runCatching { request(task, c, timeoutSec = 15) } }
-            if (!quiet || task.status == Status.STARTING || task.status == Status.FAILED) setStatus(task, Status.IDLE)
+            if ((!quiet || task.status == Status.STARTING || task.status == Status.FAILED) && task.id !in awaiting) setStatus(task, Status.IDLE)
             migrateSessionId(task)
             emit(task, JSONObject().put("type", SESSION_STARTED), null)
         } catch (e: Exception) {
@@ -410,7 +414,9 @@ object TaskManager {
         task.lastUsed = System.currentTimeMillis()
         if (r.optString("type") == "response") waiters[r.optString("id")]?.let { it.complete(r); return }
         when (r.optString("type")) {
-            "agent_start" -> { task.failedStarts = 0; setStatus(task, Status.RUNNING) }
+            "agent_start" -> { awaiting.remove(task.id); task.failedStarts = 0; setStatus(task, Status.RUNNING) }
+            // A prompt pi turned down (or a command that never starts a run): not waiting any more.
+            "response" -> if (r.optString("command") == "prompt" && !r.optBoolean("success", true)) settleAwaiting(task)
             "agent_settled" -> setStatus(task, Status.IDLE)
             // Only dialog methods block waiting for the user; the rest are fire-and-forget.
             "extension_ui_request" ->
@@ -420,6 +426,16 @@ object TaskManager {
         emit(task, r, null)
     }
 
+    /** Chats whose message went out and whose run hasn't started yet. */
+    private val awaiting = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun settleAwaiting(task: Task) {
+        if (awaiting.remove(task.id) && task.status == Status.STARTING) setStatus(task, if (task.session?.isAlive == true) Status.IDLE else Status.FAILED)
+    }
+
+    /** Never stuck "starting": if no run began within two minutes, back to idle. */
+    private fun expireAwaiting(task: Task) = main.postDelayed({ io.execute { if (task.id in awaiting) settleAwaiting(task) } }, 120_000)
+
     private fun summarize(args: JSONObject?): String {
         args ?: return ""
         val v = listOf("path", "command", "url", "pattern").firstNotNullOfOrNull { args.optString(it).ifEmpty { null } }
@@ -427,6 +443,7 @@ object TaskManager {
     }
 
     private fun setStatus(task: Task, status: Status) {
+        if (status != Status.STARTING) awaiting.remove(task.id)
         if (task.status == status) return
         task.status = status
         save()

@@ -40,6 +40,12 @@ object Connectors {
     val servers = mutableStateListOf<Server>()
     var loading by mutableStateOf(false)
     var loaded by mutableStateOf(false)
+    /** Names in mcp.json, known without connecting (so the suggestions can mark what's added). */
+    var configured by mutableStateOf(emptySet<String>())
+    private var checkedAt = 0L
+    private var recheck = false
+    /** Something changed since the screen opened: idle chats restart once, when it closes. */
+    private var restartPending = false
     /** Server being signed in to, while the browser is open. */
     var signingIn by mutableStateOf<String?>(null)
     var message by mutableStateOf<String?>(null)
@@ -52,19 +58,45 @@ object Connectors {
 
     fun init(ctx: Context) { if (!::app.isInitialized) app = ctx.applicationContext }
 
+    private val cache get() = File(app.cacheDir, "connectors.json")
+
+    /**
+     * The screen opened: show what we knew last time straight away (checking means starting pi and
+     * connecting to every server, 20-30 s and some data), and check again in the background if it's stale.
+     */
+    fun opened() {
+        message = null
+        configured = names()
+        if (servers.isEmpty()) runCatching { fromJson(org.json.JSONArray(cache.readText())) }.getOrNull()?.let { list ->
+            servers.addAll(list.filter { it.name in configured }); loaded = true
+        }
+        val stale = System.currentTimeMillis() - checkedAt > 10 * 60_000L || servers.map { it.name }.toSet() != configured
+        if (stale) refresh()
+    }
+
+    /** The screen closed: chats pick up the changes (one restart of idle chats, not one per tap). */
+    fun closed() {
+        cancelSignIn()
+        if (restartPending) { restartPending = false; TaskManager.restartIdle() }
+    }
+
     /** How many connectors are switched on (read from the file, no connecting). */
     fun configuredCount(): Int = runCatching { read().optJSONObject("mcpServers")?.length() ?: 0 }.getOrDefault(0)
 
     /** Connects to every enabled server (through `pi mcp list --json`) and updates [servers]. */
     fun refresh() {
-        if (loading) return
-        loading = true
+        if (loading) { recheck = true; return }
+        loading = true; recheck = false
         io.execute {
             val result = runCatching { listJson() }
             main {
-                result.onSuccess { list -> servers.clear(); servers.addAll(list); loaded = true }
+                result.onSuccess { list ->
+                    servers.clear(); servers.addAll(list); loaded = true; checkedAt = System.currentTimeMillis()
+                    io.execute { runCatching { cache.writeText(toJson(list).toString()) } }
+                }
                     .onFailure { message = "Couldn't check connectors: ${it.message}" }
                 loading = false
+                if (recheck) refresh()   // something changed while this check ran
             }
         }
     }
@@ -95,7 +127,11 @@ object Connectors {
         val e = json.optJSONObject("mcpServers")?.optJSONObject(name) ?: return
         if (on) e.remove("enabled") else e.put("enabled", false)
         write(json)
-        changed()
+        if (on) changed() else {
+            val i = servers.indexOfFirst { it.name == name }
+            if (i >= 0) servers[i].let { s -> servers[i] = Server(s.name, s.url, false, s.state, s.tools, s.error, s.description) }
+            changed(check = false)
+        }
     }
 
     /** Removes the connector and its stored sign-in. */
@@ -105,7 +141,7 @@ object Connectors {
         json.optJSONObject("mcpServers")?.remove(name)
         write(json)
         main { servers.removeAll { it.name == name } }
-        changed()
+        changed(check = false)
     }
 
     /**
@@ -139,11 +175,24 @@ object Connectors {
 
     // ------------------------------------------------------------------ internals
 
-    private fun changed() {
-        // Idle chats restart with the new tools; a running one picks them up after its turn.
-        TaskManager.restartIdle()
-        main { refresh() }
+    private fun changed(check: Boolean = true) {
+        // Idle chats restart with the new tools when the screen closes; a running one after its turn.
+        restartPending = true
+        main { configured = names(); if (check) refresh() }
     }
+
+    private fun names(): Set<String> = runCatching { read().optJSONObject("mcpServers")?.keys()?.asSequence()?.toSet() }.getOrNull() ?: emptySet()
+
+    private fun toJson(list: List<Server>) = org.json.JSONArray().apply {
+        list.forEach { s -> put(JSONObject().put("name", s.name).put("url", s.url).put("enabled", s.enabled).put("state", s.state)
+            .put("tools", org.json.JSONArray(s.tools)).put("error", s.error).put("description", s.description)) }
+    }
+
+    private fun fromJson(a: org.json.JSONArray) = (0 until a.length()).map { i -> a.getJSONObject(i).let { o ->
+        Server(o.optString("name"), o.optString("url").ifBlank { null }, o.optBoolean("enabled", true), o.optString("state"),
+            o.optJSONArray("tools")?.let { t -> (0 until t.length()).map { t.optString(it) } } ?: emptyList(),
+            o.optString("error").ifBlank { null }, o.optString("description").ifBlank { null })
+    } }
 
     private fun listJson(): List<Server> {
         if (!file.exists()) return emptyList()

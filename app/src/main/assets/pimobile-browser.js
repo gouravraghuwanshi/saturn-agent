@@ -244,18 +244,24 @@ export default function (pi) {
     description: "Capture what the browser currently shows, as an image.",
     parameters: Type.Object({}),
     async run() {
-      // CDP capture first; if it stalls (the page is hidden behind the chat), the app draws the page itself.
-      let data;
+      // Hidden behind the chat, CDP capture stalls: the app draws the page itself straight away.
+      // On screen, CDP first; if it still stalls, the same native drawing.
+      const native = async (hidden) => {
+        const res = await fetch(`${BASE}/shot?task=${encodeURIComponent(TASK)}${hidden ? "&hidden=1" : ""}`, { signal: AbortSignal.timeout(15000) });
+        const body = await res.text();
+        if (res.status === 409) return null;
+        if (!res.ok) throw new Error(`screenshot failed: ${body}`);
+        return body;
+      };
+      let data = await native(true).catch(() => null);
+      if (data) return { content: [{ type: "image", data, mimeType: "image/jpeg" }], details: {} };
       try {
         data = (await Promise.race([
           send("Page.captureScreenshot", { format: "jpeg", quality: 60 }),
           new Promise((_, fail) => setTimeout(() => fail(new Error("slow")), 6000)),
         ])).data;
       } catch {
-        const res = await fetch(`${BASE}/shot?task=${encodeURIComponent(TASK)}`, { signal: AbortSignal.timeout(15000) });
-        const body = await res.text();
-        if (!res.ok) throw new Error(`screenshot failed: ${body}`);
-        data = body;
+        data = await native(false);
       }
       return { content: [{ type: "image", data, mimeType: "image/jpeg" }], details: {} };
     },

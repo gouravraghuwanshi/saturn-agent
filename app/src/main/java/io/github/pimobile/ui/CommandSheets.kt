@@ -701,7 +701,7 @@ fun SessionSheet(t: TaskUi, onDismiss: () -> Unit) {
                 "Tokens" to "${k(tok.optLong("input"))} in · ${k(tok.optLong("output"))} out · ${k(tok.optLong("cacheRead"))} cached",
                 "Cost" to String.format(Locale.US, "$%.4f", d.optDouble("cost", 0.0)),
                 "Context" to (ctx?.let { "${k(it.optLong("tokens"))}" + (it.optDouble("percent", -1.0).takeIf { p -> p >= 0 }?.let { p -> String.format(Locale.US, " (%.1f%%)", p) } ?: "") } ?: "—"),
-                "Model" to (UiStore.model ?: "—"),
+                "Model" to (t.model ?: UiStore.model ?: "—"),
                 "Thinking" to (t.thinkingLevel ?: "—"),
                 "Session id" to d.optString("sessionId"),
                 "Folder" to t.task.cwd.path,

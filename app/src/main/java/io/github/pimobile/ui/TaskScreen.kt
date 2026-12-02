@@ -301,7 +301,11 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
     val breatheAnim = androidx.compose.animation.core.rememberInfiniteTransition(label = "breathe")
     val breatheV by breatheAnim.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(
         androidx.compose.animation.core.tween(2200), androidx.compose.animation.core.RepeatMode.Reverse), label = "b")
-    val alive = running || t.status == Status.NEEDS_INPUT
+    // Busy now; [alive] lets go only after a second of not being busy, so the short gaps between
+    // "sent", "run started" and "status running" don't collapse the lights and pop them back.
+    val busy = running || t.status == Status.NEEDS_INPUT || t.sentAt != null
+    var alive by remember { mutableStateOf(busy) }
+    LaunchedEffect(busy) { if (busy) alive = true else { kotlinx.coroutines.delay(1000); alive = false } }
     // Always breathing: gently when idle (done, failed, paused), deeper while Saturn works.
     val breathe = breatheV
     // Seconds the light has been drifting. Ticks only while Saturn works (no redraws when idle), and is
@@ -614,7 +618,7 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                             }
                         }
                     }
-                    if (running && blocks.lastOrNull() !is Block.Work) item(key = "working") { Box(Modifier.onGloballyPositioned { c -> markWork(workAt, c) }) { Working(t) } }
+                    if ((running || t.sentAt != null) && blocks.lastOrNull() !is Block.Work) item(key = "working") { Box(Modifier.onGloballyPositioned { c -> markWork(workAt, c) }) { Working(t) } }
                 }
                 // Behind the chat as it slides sideways: full height, home on the left, terminal on the right.
                 val shownX = kotlin.math.abs(liftX)
@@ -958,7 +962,7 @@ private fun WorkBlock(b: Block.Work, live: Boolean, startedAt: Long?) {
                 // Running: the current step's line, rolling up as each new one lands.
                 val lastItem = b.items.lastOrNull()
                 val current = when {
-                    lastItem is Item.Tool -> lastItem.key to "${lastItem.name}  ${io.github.pimobile.ui.components.toolTarget(lastItem.name, lastItem.args)}"
+                    lastItem is Item.Tool -> lastItem.key to "${io.github.pimobile.ui.components.toolName(lastItem.name, lastItem.args)}  ${io.github.pimobile.ui.components.toolTarget(lastItem.name, lastItem.args)}"
                     else -> (lastItem?.key ?: "idle") to "thinking…"
                 }
                 androidx.compose.animation.AnimatedContent(current, label = "step", contentKey = { it.first },
@@ -1033,7 +1037,11 @@ private fun shortSummary(tools: List<Item.Tool>): String {
         by["read"]?.let { add(n(it, "read", "reads")) }
         ((by["edit"] ?: 0) + (by["write"] ?: 0)).takeIf { it > 0 }?.let { add(n(it, "edit", "edits")) }
         ((by["grep"] ?: 0) + (by["find"] ?: 0) + (by["ls"] ?: 0)).takeIf { it > 0 }?.let { add(n(it, "search", "searches")) }
-        val other = tools.size - by.filterKeys { it in known }.values.sum()
+        // Connector calls by service ("4 GitHub calls"); the rest as other tools.
+        val rest = tools.filter { it.name.lowercase() !in known }
+        val services = rest.map { io.github.pimobile.ui.components.toolName(it.name, it.args) to it.name }.filter { (a, b) -> a != b }
+        services.groupingBy { it.first }.eachCount().forEach { (svc, c) -> add(n(c, "$svc call", "$svc calls")) }
+        val other = rest.size - services.size
         if (other > 0) add(n(other, "other tool", "other tools"))
     }.joinToString(" · ")
 }
@@ -1063,7 +1071,7 @@ private fun StepRow(tool: Item.Tool, compact: Boolean = false) {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(when (st) { io.github.pimobile.ui.state.ToolState.RUNNING -> "◌"; io.github.pimobile.ui.state.ToolState.ERROR -> "✗"; else -> "✓" },
                 style = Ph.mono.copy(color = when (st) { io.github.pimobile.ui.state.ToolState.RUNNING -> Ph.Amber; io.github.pimobile.ui.state.ToolState.ERROR -> Ph.Red; else -> Ph.Green }))
-            Text(tool.name, style = Ph.mono.copy(color = Ph.Text), modifier = Modifier.widthIn(min = 44.dp))
+            Text(io.github.pimobile.ui.components.toolName(tool.name, tool.args), style = Ph.mono.copy(color = Ph.Text), modifier = Modifier.widthIn(min = 44.dp))
             Text(io.github.pimobile.ui.components.toolTarget(tool.name, tool.args), style = Ph.mono.copy(color = Ph.Muted),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
@@ -1093,11 +1101,14 @@ private fun toolSummary(tools: List<Item.Tool>, running: Boolean): String {
         by["read"]?.let { add("read " + n(it, "file", "files")) }
         ((by["edit"] ?: 0) + (by["write"] ?: 0)).takeIf { it > 0 }?.let { add("edited " + n(it, "file", "files")) }
         ((by["grep"] ?: 0) + (by["find"] ?: 0) + (by["ls"] ?: 0)).takeIf { it > 0 }?.let { add("searched " + n(it, "time", "times")) }
-        val other = tools.size - by.filterKeys { it in known }.values.sum()
+        val rest = tools.filter { it.name.lowercase() !in known }
+        val services = rest.map { io.github.pimobile.ui.components.toolName(it.name, it.args) to it.name }.filter { (a, b) -> a != b }
+        services.groupingBy { it.first }.eachCount().forEach { (svc, c) -> add("used $svc " + n(c, "time", "times")) }
+        val other = rest.size - services.size
         if (other > 0) add("used " + n(other, "tool", "tools"))
     }
     val text = parts.joinToString(", ")
-    if (running) return "Working: " + tools.last { it.state == io.github.pimobile.ui.state.ToolState.RUNNING }.name + " · " + text
+    if (running) return "Working: " + tools.last { it.state == io.github.pimobile.ui.state.ToolState.RUNNING }.let { io.github.pimobile.ui.components.toolName(it.name, it.args) } + " · " + text
     return text.replaceFirstChar { it.uppercase() }
 }
 
@@ -1152,7 +1163,8 @@ private fun markWork(workAt: FloatArray, c: androidx.compose.ui.layout.LayoutCoo
 private fun Working(t: TaskUi) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PulseDot(Ph.Amber, 7)
-        Text(when { t.stopping -> "stopping…"; t.status == Status.STARTING -> "starting Saturn"; else -> "working · ${elapsed(t.runStartedAt)}" }, style = Ph.mono.copy(color = Ph.Muted))
+        Text(when { t.stopping -> "stopping…"; t.status == Status.STARTING -> "starting Saturn"
+            t.runStartedAt == null && t.sentAt != null -> "waiting for the model…"; else -> "working · ${elapsed(t.runStartedAt)}" }, style = Ph.mono.copy(color = Ph.Muted))
         BlinkCursor()
     }
 }

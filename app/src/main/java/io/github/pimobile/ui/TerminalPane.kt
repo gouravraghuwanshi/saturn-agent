@@ -197,7 +197,7 @@ fun TerminalPane(t: TaskUi?) {
                 Column(Modifier.align(Alignment.Center).clip(RoundedCornerShape(16.dp)).background(Ph.Surface)
                     .border(1.dp, Ph.LineStrong, RoundedCornerShape(16.dp)).padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (t != null) "pi exited ($code)" else "shell exited ($code)", style = Ph.title)
+                    Text(if (t != null) "Saturn exited ($code)" else "shell exited ($code)", style = Ph.title)
                     Text("Restart", style = Ph.title.copy(color = Ph.AmberInk), textAlign = TextAlign.Center,
                         modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Ph.Amber)
                             .clickable { generation++ }.padding(horizontal = 18.dp, vertical = 10.dp))

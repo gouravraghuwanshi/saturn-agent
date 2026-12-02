@@ -396,6 +396,7 @@ This chat is in Saturn's coding mode: a software project. Work like a careful se
             Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(File(piCli.parentFile!!.parentFile!!.parentFile!!, "package.json").readText())?.groupValues?.get(1)
         }.getOrNull() ?: "?"
         val fetchScript = File(usr, "lib/saturn-fetch.bash")
+        File(usr, "lib/.saturn-node-version").delete()   // node may have changed with this install
         fetchScript.writeText(ctx.assets.open("saturn-fetch.bash").bufferedReader().readText()
             .replace("@VERSION@", io.github.pimobile.BuildConfig.VERSION_NAME).replace("@PI@", piVersion))
         File(bin, "saturn-fetch").apply {
@@ -471,6 +472,8 @@ This chat is in Saturn's coding mode: a software project. Work like a careful se
             """
             |You are running inside Saturn Agent, an Android app. In this app you are called Saturn;
             |introduce yourself as Saturn if asked. The user works on a phone: keep answers concise.
+            |Each tool call costs the user time and money: don't repeat a call whose result you already have
+            |(reuse it), and run independent calls together rather than one after another.
             |
             |## Artifacts
             |When the user asks you to make something for them to keep, view or share — a document,

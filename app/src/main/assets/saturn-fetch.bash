@@ -33,7 +33,10 @@ mem="$(gb $((total-avail))) / $(gb $total) GB"
 set -- $(df -k "$HOME" 2>/dev/null | tail -1); dsize=$2; dused=$3
 disk="$(gb ${dused:-0}) / $(gb ${dsize:-0}) GB"
 
-nodev=$(node -v 2>/dev/null); nodev=${nodev#v}
+# node's version, asked once per install (starting node takes a moment on a phone).
+nv_cache="${BASH_SOURCE[0]%/*}/.saturn-node-version"
+nodev=$(cat "$nv_cache" 2>/dev/null)
+[ -n "$nodev" ] || { nodev=$(node -v 2>/dev/null); nodev=${nodev#v}; [ -n "$nodev" ] && echo "$nodev" > "$nv_cache" 2>/dev/null; }
 set_file="$HOME/.pi/agent/settings.json"
 prov=$(sed -n 's/.*"defaultProvider"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$set_file" 2>/dev/null | head -1)
 mdl=$(sed -n 's/.*"defaultModel"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$set_file" 2>/dev/null | head -1)

@@ -127,17 +127,31 @@ async function maybeNavigating(action) {
 export default function (pi) {
   if (!BASE || !TASK) return; // not running inside the pi Android app
 
-  const tool = (def) => pi.registerTool({ ...def, async execute(id, params, signal) {
-    await connect();
-    return def.run(params, signal);
-  } });
+  // Only browser_navigate is declared up front; the other browser tools switch on the first time it runs
+  // (every browser task starts by opening a page). Saves their declarations on every chat that never browses.
+  const later = [];
+  const wake = () => {
+    if (!later.length) return;
+    const active = pi.getActiveTools();
+    if (later.every((n) => active.includes(n))) return;
+    pi.setActiveTools([...new Set([...active, ...later])]);
+  };
+  const tool = (def) => {
+    const first = def.name === "browser_navigate";
+    if (!first) later.push(def.name);
+    pi.registerTool({ ...def, ...(first ? {} : { defaultActive: false }), async execute(id, params, signal) {
+      if (first) wake();
+      await connect();
+      return def.run(params, signal);
+    } });
+  };
 
   tool({
     name: "browser_navigate", label: "Browser: open URL",
     description: "Open a URL in the in-app browser the user can watch. Returns the page outline.",
     promptSnippet: "Open a web page in the user's visible in-app browser",
     promptGuidelines: [
-      "Use browser_navigate, then browser_snapshot to see numbered [ref] elements; act with browser_click / browser_type using those refs.",
+      "Start with browser_navigate (also to get back to a page you opened earlier): it switches on the other browser tools. Then browser_snapshot shows numbered [ref] elements; act with browser_click / browser_type using those refs.",
       "Use browser_screenshot when layout or visuals matter; the user can see the same browser live.",
     ],
     parameters: Type.Object({ url: Type.String({ description: "Absolute URL, e.g. https://example.com" }) }),

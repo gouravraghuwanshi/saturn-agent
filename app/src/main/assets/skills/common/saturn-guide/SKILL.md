@@ -1,6 +1,6 @@
 ---
 name: saturn-guide
-description: "How the Saturn app itself works: signing in (API keys, subscriptions like Claude Pro/Max, ChatGPT, Copilot, Kimi Code), choosing models, Daily vs Code mode, the Home screen, selecting/archiving/deleting chats, routines, usage and cost, the extension store, artifacts, the terminal, settings, voice, memory, backup. Use when the user asks how to do something in Saturn, where a button or setting is, or what something on screen means."
+description: "How the Saturn app works: signing in (API keys; Claude, ChatGPT, Copilot, Kimi subscriptions), models, Daily vs Code, Home, chats (select, archive, delete), routines, usage and cost, extension store, connectors, artifacts, terminal, settings, voice, memory, backup. Use when the user asks how to do something in Saturn, where a setting is, or what something on screen means."
 license: Apache-2.0. Written for Saturn.
 ---
 

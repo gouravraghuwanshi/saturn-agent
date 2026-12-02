@@ -1,6 +1,6 @@
 ---
 name: skill-creator
-description: Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill performance with variance analysis, or optimize a skill's description for better triggering accuracy.
+description: Create, edit or improve skills, and test them with evals or benchmarks, including tuning a skill's description so it triggers well. Use when the user wants to make or change a skill.
 ---
 
 > **On Saturn (an Android phone).** This skill was adapted for Saturn from Anthropic's skills (Apache-2.0, see LICENSE.txt and NOTICE.md). Where the text below differs from this note, this note wins.

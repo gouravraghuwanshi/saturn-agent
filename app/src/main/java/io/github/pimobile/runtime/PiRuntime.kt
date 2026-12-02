@@ -175,14 +175,37 @@ This chat is in Saturn's coding mode: a software project. Work like a careful se
     @Volatile private var takenCache: Pair<String, Set<String>>? = null
     private val BUILTIN_TOOLS = listOf("memory", "search_chats", "web_search", "web_fetch", "subagent", "todo_write")
     private val BUILTIN_EXTENSIONS = setOf("pimobile-browser.js", "pimobile-app.js", "saturn-core.js")
-    /** Installed pi packages (npm and git) and the user's own extension files. */
+    /**
+     * The pi packages whose extensions pi actually loads (the entries in settings.json, minus ones switched off
+     * with `"extensions": []`) and the user's own extension files. Folders left on disk by a removed package
+     * don't count: they would make Saturn hide its own tools for nothing.
+     */
     private fun packageRoots(): List<File> {
         val agent = File(home, ".pi/agent")
-        val npm = File(agent, "npm/node_modules").listFiles().orEmpty()
-            .flatMap { if (it.name.startsWith("@")) it.listFiles().orEmpty().toList() else listOf(it) }
-        val git = File(agent, "git").walkTopDown().maxDepth(3).filter { File(it, "package.json").isFile }.toList()
-        val own = File(agent, "extensions").listFiles().orEmpty().filter { it.name !in BUILTIN_EXTENSIONS }
-        return (npm + git + own).filter { it.exists() }.sortedBy { it.path }
+        val settings = File(agent, "settings.json")
+        val arr = runCatching { JSONObject(settings.readText()).optJSONArray("packages") }.getOrNull() ?: JSONArray()
+        val gitDirs by lazy { File(agent, "git").walkTopDown().maxDepth(4).filter { File(it, "package.json").isFile }.toList() }
+        val pkgs = (0 until arr.length()).flatMap { i ->
+            val e = arr.get(i)
+            val src = when (e) { is String -> e; is JSONObject -> e.optString("source"); else -> "" }
+            val off = (e as? JSONObject)?.optJSONArray("extensions")?.length() == 0
+            if (src.isEmpty() || off) return@flatMap emptyList<File>()
+            when {
+                src.startsWith("npm:") -> {
+                    val spec = src.removePrefix("npm:")
+                    val name = spec.lastIndexOf('@').let { if (it > 0) spec.substring(0, it) else spec }
+                    listOf(File(agent, "npm/node_modules/$name"))
+                }
+                src.startsWith("git:") || src.startsWith("https://") || src.startsWith("http://") || src.startsWith("ssh://") -> {
+                    val repo = src.substringBefore('#').trimEnd('/').removeSuffix(".git").substringAfterLast('/').substringBeforeLast('@')
+                    gitDirs.filter { it.name == repo }
+                }
+                else -> listOf(File(src.removePrefix("file:")).let { if (it.isAbsolute) it else File(agent, it.path) })
+            }
+        }
+        val own = File(agent, "extensions").listFiles().orEmpty()
+            .filter { it.name !in BUILTIN_EXTENSIONS && !it.name.endsWith(".off") }
+        return (pkgs + own).filter { it.exists() }.distinct().sortedBy { it.path }
     }
 
     /** Coding mode's extensions (assets/pi-extensions/coding): task list, plan mode, checkpoints, subagents. */

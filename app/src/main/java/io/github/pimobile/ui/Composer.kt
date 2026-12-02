@@ -146,6 +146,8 @@ fun Composer(
     contextKey: Any? = null,
     /** Hold the box and pull it up to do this (e.g. compact), like the other pull actions. */
     pulls: List<PullAction> = emptyList(),
+    /** Narrower tools (the thinking chip shows only its bars), for when [extra] needs room, e.g. a stop button. */
+    compactTools: Boolean = false,
 ) {
     val view = androidx.compose.ui.platform.LocalView.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -480,14 +482,18 @@ fun Composer(
                 if (dictation.listening) VoiceWave(dictation, Modifier.weight(1f).padding(end = 6.dp))
                 else if (thinkOpen && thinking != null) ThinkingSlider(thinking, Modifier.weight(1f)) { thinkOpen = false }
                 else {
-                    IconGhost(description = "Commands", onClick = {
-                        onValue(TextFieldValue("/", selection = androidx.compose.ui.text.TextRange(1)))
-                        focus.requestFocus()
-                    }) { Text("/", style = Ph.mono.copy(fontSize = 17.sp, color = Ph.TextSoft)) }
-                    if (attach != null) AttachButton(attach)
-                    if (thinking != null && thinking.levels.size > 1) ThinkingChip(thinking.level) { thinkOpen = true }
-                    leading()
-                    Box(Modifier.weight(1f))
+                    // The tools take what's left after stop/editing and the mic, and scroll sideways if they
+                    // don't fit (a coding chat that's running has one chip too many for a narrow phone).
+                    Row(Modifier.weight(1f).horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        IconGhost(description = "Commands", onClick = {
+                            onValue(TextFieldValue("/", selection = androidx.compose.ui.text.TextRange(1)))
+                            focus.requestFocus()
+                        }) { Text("/", style = Ph.mono.copy(fontSize = 17.sp, color = Ph.TextSoft)) }
+                        if (attach != null) AttachButton(attach)
+                        if (thinking != null && thinking.levels.size > 1) ThinkingChip(thinking.level, compact = compactTools) { thinkOpen = true }
+                        leading()
+                    }
                     extra()
                 }
                 // One round button: the mic while the box is empty, Send once there's something to send.
@@ -724,7 +730,7 @@ private fun shortLevel(l: String?) = when (l) { null -> "think"; "minimal" -> "m
 
 /** A little meter + level ("▮▮▯ med"): tap to drag a new level. */
 @Composable
-private fun ThinkingChip(level: String?, onClick: () -> Unit) {
+private fun ThinkingChip(level: String?, compact: Boolean = false, onClick: () -> Unit) {
     val idx = THINKING_LEVELS.indexOf(level).let { if (it < 0 && level == "xhigh") 5 else it }
     // Quiet like the / and + buttons: thin outline, no fill, no amber.
     Row(Modifier.height(38.dp).clip(RoundedCornerShape(19.dp)).border(1.dp, Ph.Line, RoundedCornerShape(19.dp))
@@ -734,7 +740,7 @@ private fun ThinkingChip(level: String?, onClick: () -> Unit) {
             for (i in 1..4) Box(Modifier.size(width = 2.dp, height = (3 + i * 2.5f).dp).clip(RoundedCornerShape(1.dp))
                 .background(if (idx >= i) Ph.TextSoft else Ph.LineStrong))
         }
-        Text(shortLevel(level), style = Ph.mono.copy(fontSize = 12.sp, color = Ph.TextSoft))
+        if (!compact) Text(shortLevel(level), style = Ph.mono.copy(fontSize = 12.sp, color = Ph.TextSoft))
     }
 }
 

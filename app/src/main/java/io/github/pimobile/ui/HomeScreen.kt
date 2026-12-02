@@ -86,6 +86,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import java.io.File
 import java.util.Locale
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.togetherWith
 
 private val ACTIVE = setOf(Status.STARTING, Status.RUNNING, Status.NEEDS_INPUT)
 
@@ -272,26 +275,32 @@ fun HomeScreen(
     val blurR by androidx.compose.animation.core.animateDpAsState(if (searchOpen) 18.dp else 0.dp,
         androidx.compose.animation.core.tween(260), label = "blur")
 
-    // Swiping sideways switches Tasks ↔ Routines: always on an empty home, and anywhere on the list when the
-    // setting says swipes are for pages (the cards then don't swipe). Saturn leans along with your finger.
-    val pageSwipe = Modifier.pointerInput(page, UiStore.swipePages, showList) {
-        if (showList && !UiStore.swipePages) return@pointerInput
+    // Swiping sideways anywhere on home switches Daily ↔ Code: left toward Code, right toward Daily (the order of the
+    // toggle). Saturn leans along with your finger, like turning it, and swings back once you let go. Routines and
+    // selecting don't swipe.
+    val modeSwipe = Modifier.pointerInput(page, selecting) {
+        if (page != 0 || selecting) return@pointerInput
         val threshold = 72.dp.toPx()
         var crossed = false
+        fun wanted(d: Float) = (UiStore.mode == UiStore.Mode.EVERYDAY && d < 0) || (UiStore.mode == UiStore.Mode.CODING && d > 0)
+        fun settle() { swipeJob = scope.launch { androidx.compose.animation.core.animate(heroDrag, 0f,
+            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = 400f)) { v, _ -> heroDrag = v } } }
         detectHorizontalDragGestures(
             onDragStart = { swipeJob?.cancel(); crossed = false },
             onDragEnd = {
-                val go = (page == 0 && heroDrag < -threshold) || (page == 1 && heroDrag > threshold)
-                if (go) { page = 1 - page; hostView.buzz(android.view.HapticFeedbackConstants.CONFIRM) }
-                swipeJob = scope.launch { androidx.compose.animation.core.animate(heroDrag, 0f,
-                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = 400f)) { v, _ -> heroDrag = v } }
+                if (wanted(heroDrag) && kotlin.math.abs(heroDrag) > threshold) {
+                    hostView.buzz(android.view.HapticFeedbackConstants.CONFIRM)
+                    UiStore.switchMode(if (heroDrag < 0) UiStore.Mode.CODING else UiStore.Mode.EVERYDAY)
+                }
+                settle()
             },
-            onDragCancel = { swipeJob = scope.launch { androidx.compose.animation.core.animate(heroDrag, 0f) { v, _ -> heroDrag = v } } },
+            onDragCancel = { settle() },
         ) { change, dx ->
             change.consume()
-            val toward = (page == 0 && dx < 0) || (page == 1 && dx > 0) || (page == 0 && heroDrag < 0) || (page == 1 && heroDrag > 0)
+            // The way that leads somewhere moves freely; the other way barely gives.
+            val toward = wanted(dx) || wanted(heroDrag)
             heroDrag = (heroDrag + dx * if (toward) 0.6f else 0.15f).coerceIn(-size.width * 0.45f, size.width * 0.45f)
-            val now = kotlin.math.abs(heroDrag) > threshold && ((page == 0 && heroDrag < 0) || (page == 1 && heroDrag > 0))
+            val now = wanted(heroDrag) && kotlin.math.abs(heroDrag) > threshold
             if (now != crossed) { crossed = now; hostView.buzz(android.view.HapticFeedbackConstants.CLOCK_TICK) }
         }
     }
@@ -311,6 +320,14 @@ fun HomeScreen(
     )
     val commands = paletteOf(builtins)
 
+    // The light behind the selection panel: swells on each pick and drifts slowly while selecting.
+    val selPulse = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(selected.size) {
+        if (selected.isEmpty()) return@LaunchedEffect
+        selPulse.snapTo(1f); selPulse.animateTo(0f, androidx.compose.animation.core.tween(1400, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+    }
+    val selDrift by androidx.compose.animation.core.rememberInfiniteTransition(label = "sel").animateFloat(0f, 6.2832f,
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(14000, easing = androidx.compose.animation.core.LinearEasing)), label = "selDrift")
     // Saturn's warm light, behind everything: follows Saturn as it scrolls and fades as it tucks away.
     var heroCenter by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
     val breathe by androidx.compose.animation.core.rememberInfiniteTransition(label = "glow").animateFloat(0f, 1f,
@@ -318,6 +335,20 @@ fun HomeScreen(
     Box(Modifier.fillMaxSize().background(Ph.Ground).dropInto(null).drawBehind {
         val c = heroCenter
         if (c != null && showList) saturnGlow(c, 1f - collapse, breathe)
+        // Selecting: two soft lights drift around the totals panel, reaching up under the top bar, and swell with each
+        // chat you pick (warmer the more the chats cost).
+        if (selecting && c != null && !Ph.paper) {
+            val w = size.width
+            val a = (0.22f + 0.1f * selectionHeat + 0.2f * selPulse.value) * (1f - collapse)
+            fun light(x: Float, y: Float, col: Color, alpha: Float, r: Float) {
+                val at = androidx.compose.ui.geometry.Offset(x, y)
+                drawCircle(Brush.radialGradient(0f to col.copy(alpha = alpha), 0.5f to col.copy(alpha = alpha * 0.35f), 1f to Color.Transparent,
+                    center = at, radius = r), r, at)
+            }
+            light(c.x + w * 0.28f * kotlin.math.cos(selDrift), c.y + w * 0.22f * kotlin.math.sin(selDrift * 2f), Ph.Amber, a, w * (0.6f + 0.1f * selPulse.value))
+            light(c.x + w * 0.3f * kotlin.math.cos(selDrift + 2.6f), c.y + w * 0.24f * kotlin.math.sin(selDrift * 1.5f + 1f),
+                Color(0xFFE08A3A), a * (0.55f + 0.45f * selectionHeat), w * 0.5f)
+        }
     }) {
         Column(Modifier.fillMaxSize().blur(blurR).statusBarsPadding()) {
             // ---- header (a selection bar while tasks are selected)
@@ -325,9 +356,10 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 IconBox(PhIcons.Close, "Clear selection") { selected.clear() }
                 Column(Modifier.weight(1f)) {
-                    Text("${selected.size} selected", style = Ph.mono.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Ph.Text))
+                    // Compact, so it fits beside five buttons: the count, and "all"/"none" under it.
+                    Text("${selected.size}", maxLines = 1, style = Ph.mono.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ph.Text))
                     val visibleIds = projectTasks.filterNot { it.hidden }.map { it.task.id }
-                    Text(if (selected.size < visibleIds.size) "select all" else "select none", style = Ph.monoSmall.copy(color = Ph.Amber),
+                    Text(if (selected.size < visibleIds.size) "all" else "none", maxLines = 1, style = Ph.monoSmall.copy(color = Ph.Amber),
                         modifier = Modifier.clickable {
                             if (selected.size < visibleIds.size) { selected.clear(); selected.addAll(visibleIds) } else selected.clear()
                         }.padding(vertical = 2.dp))
@@ -338,6 +370,14 @@ fun HomeScreen(
                     val n = selected.size
                     UiStore.moveChats(UiStore.tasks.filter { it.task.id in selected }, to); selected.clear()
                     toast(if (n == 1) "Moved 1 chat to ${to.label}" else "Moved $n chats to ${to.label}")
+                }
+                // Archive the selected chats (or bring them back, when they're all archived already).
+                val chosen = UiStore.tasks.filter { it.task.id in selected }
+                val restore = chosen.isNotEmpty() && chosen.all { it.archived }
+                IconBox(PhIcons.Archive, if (restore) "Restore selected" else "Archive selected") {
+                    val n = chosen.size
+                    chosen.forEach { UiStore.setArchived(it, !restore, undoable = false) }; selected.clear()
+                    toast(if (restore) (if (n == 1) "Restored 1 chat" else "Restored $n chats") else (if (n == 1) "Archived 1 chat" else "Archived $n chats"))
                 }
                 IconBox(PhIcons.Share, "Export selected") {
                     exportTo.launch("saturn-tasks-" + java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date()) + ".zip")
@@ -365,6 +405,8 @@ fun HomeScreen(
                     }, style = Ph.monoSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) else Text(if (UiStore.hasCredentials || io.github.pimobile.ui.state.Control.signedIn.isNotEmpty()) "auto model" else "not signed in · /login",
                         style = Ph.monoSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                IconBox(PhIcons.Clock, if (page == 1) "Back to tasks" else "Routines", on = page == 1) {
+                    page = 1 - page; hostView.buzz(android.view.HapticFeedbackConstants.SEGMENT_TICK) }
                 IconBox(PhIcons.Chart, "Usage") { onUsage() }
                 IconBox(PhIcons.Cube, "Extension store") { onStore() }
                 IconBox(PhIcons.Settings, "Settings") { sheet = "settings" }
@@ -399,10 +441,10 @@ fun HomeScreen(
             }
             // ---- tasks
             if (!showList) ProjectRow(Modifier.padding(start = 16.dp, end = 20.dp, bottom = 12.dp))
-            if (!showList) EmptyState(Modifier.weight(1f).then(pageSwipe).graphicsLayer { translationX = heroDrag * 0.5f }, UiStore.hasCredentials || io.github.pimobile.ui.state.Control.signedIn.isNotEmpty(),
+            if (!showList) EmptyState(Modifier.weight(1f).then(modeSwipe).graphicsLayer { translationX = heroDrag * 0.5f }, UiStore.hasCredentials || io.github.pimobile.ui.state.Control.signedIn.isNotEmpty(),
                 project = projectLabel.takeIf { UiStore.tasks.isNotEmpty() },
                 onTry = { p -> input = TextFieldValue(p, androidx.compose.ui.text.TextRange(p.length)); runCatching { homeFocus.requestFocus() } }) { sheet = "login" }
-            else Box(Modifier.weight(1f).then(pageSwipe)) {
+            else Box(Modifier.weight(1f).then(modeSwipe)) {
             PullToSearchHint(pull / pullAt, Modifier.align(Alignment.TopCenter).padding(top = 6.dp))
             LazyColumn(
                 Modifier.fillMaxSize().nestedScroll(pullConn).graphicsLayer { translationY = pull }, state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 200.dp),
@@ -412,32 +454,13 @@ fun HomeScreen(
                 val active = visible.filter { it.status in ACTIVE }
                 // Saturn and its moons: shrinks, rises and fades as the list scrolls up.
                 item(key = "hero") {
-                    OrbitHero(UiStore.tasks.filter { it.status in ACTIVE }, visible.size, onOpen = { if (!selecting) onOpen(it) }, onPlanet = { sheet = "saturn" },
+                    // Selecting: Saturn steps aside for what the chosen chats add up to.
+                    if (selecting) SelectionPanel(UiStore.tasks.filter { it.task.id in selected },
+                        Modifier.onGloballyPositioned { heroCenter = it.boundsInRoot().center })
+                    else OrbitHero(UiStore.tasks.filter { it.status in ACTIVE }, visible.size, onOpen = { if (!selecting) onOpen(it) }, onPlanet = { sheet = "saturn" },
                         page = page, pageStatus = if (page == 1) routinesStatus() else null, onPage = { page = it; hostView.buzz(android.view.HapticFeedbackConstants.SEGMENT_TICK) },
                         modifier = Modifier.onGloballyPositioned { heroCenter = it.boundsInRoot().center }
-                            // Swipe Saturn sideways: it follows your finger (with weight) and flips the page past the threshold.
-                            .pointerInput(page) {
-                                val threshold = 72.dp.toPx()
-                                var crossed = false
-                                detectHorizontalDragGestures(
-                                    onDragStart = { swipeJob?.cancel(); crossed = false },
-                                    onDragEnd = {
-                                        val go = (page == 0 && heroDrag < -threshold) || (page == 1 && heroDrag > threshold)
-                                        if (go) { page = 1 - page; hostView.buzz(android.view.HapticFeedbackConstants.CONFIRM) }
-                                        swipeJob = scope.launch { androidx.compose.animation.core.animate(heroDrag, 0f,
-                                            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = 400f)) { v, _ -> heroDrag = v } }
-                                    },
-                                    onDragCancel = { swipeJob = scope.launch { androidx.compose.animation.core.animate(heroDrag, 0f) { v, _ -> heroDrag = v } } },
-                                ) { change, dx ->
-                                    change.consume()
-                                    // The way that leads somewhere moves freely; the other way barely gives.
-                                    val toward = (page == 0 && dx < 0) || (page == 1 && dx > 0) || (page == 0 && heroDrag < 0) || (page == 1 && heroDrag > 0)
-                                    heroDrag = (heroDrag + dx * if (toward) 0.6f else 0.15f).coerceIn(-size.width * 0.45f, size.width * 0.45f)
-                                    val now = kotlin.math.abs(heroDrag) > threshold && ((page == 0 && heroDrag < 0) || (page == 1 && heroDrag > 0))
-                                    if (now != crossed) { crossed = now; hostView.buzz(
-                                        if (now) android.view.HapticFeedbackConstants.CLOCK_TICK else android.view.HapticFeedbackConstants.CLOCK_TICK) }
-                                }
-                            }.graphicsLayer {
+                            .graphicsLayer {
                             val p = collapse
                             translationX = heroDrag
                             rotationZ = heroDrag / size.width * 8f
@@ -495,10 +518,8 @@ fun HomeScreen(
                                     Modifier.border(1.5.dp, Ph.AmberLine, RoundedCornerShape(18.dp)) else Modifier)
                                 else Modifier.sharedBounds(rememberSharedContentState("task-${t.task.id}"), visibility,
                                 boundsTransform = CardMorph, clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(18.dp))))) {
-                                SwipeCard(t, enabled = !selecting && !UiStore.swipePages) {
-                                    TaskCard(t, selected = if (selecting) t.task.id in selected else null,
-                                        onOpen = { if (selecting) toggle(t) else onOpen(t) }, onSelect = { toggle(t) })
-                                }
+                                TaskCard(t, selected = if (selecting) t.task.id in selected else null,
+                                    onOpen = { if (selecting) toggle(t) else onOpen(t) }, onSelect = { toggle(t) })
                             }
                         }
                     }
@@ -513,9 +534,12 @@ fun HomeScreen(
             }
         }
 
-        // ---- composer
+        // ---- composer (out of the way while you're selecting chats)
+        androidx.compose.animation.AnimatedVisibility(!selecting, modifier = Modifier.align(Alignment.BottomCenter),
+            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 2 },
+            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it / 2 }) {
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().blur(blurR)
+            Modifier.fillMaxWidth().blur(blurR)
                 .background(Brush.verticalGradient(0f to Ph.Ground.copy(alpha = 0f), 0.25f to Ph.Ground))
                 // Taps that miss the composer's controls must not reach the task card underneath.
                 .pointerInput(Unit) { detectTapGestures { } }
@@ -554,11 +578,12 @@ fun HomeScreen(
                 },
             )
             }
-            // The gesture hint is for newcomers (and while selecting); it goes once there are a few tasks.
-            if (selecting || projectTasks.count { !it.hidden } in 1..3)
-                Text(if (selecting) "tap tasks to select · back to cancel" else if (UiStore.swipePages) "swipe sideways for routines  ·  hold to select" else "swipe ← delete · archive →  ·  hold to select", style = Ph.monoSmall.copy(color = Ph.Muted.copy(alpha = 0.7f)), textAlign = TextAlign.Center,
+            // The gesture hint is for newcomers; it goes once there are a few tasks.
+            if (!selecting && projectTasks.count { !it.hidden } in 1..3)
+                Text("swipe sideways for Daily / Code  ·  hold to select", style = Ph.monoSmall.copy(color = Ph.Muted.copy(alpha = 0.7f)), textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
             }
+        }
         }
         androidx.compose.animation.AnimatedVisibility(searchOpen, enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(90)),
             exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180))) {
@@ -626,12 +651,13 @@ private fun SaturnSheet(onTerminal: () -> Unit, onArtifacts: () -> Unit, onStore
 }
 
 @Composable
-fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, onClick: () -> Unit) {
+fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, on: Boolean = false, onClick: () -> Unit) {
     Box(
-        Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, Ph.Line, RoundedCornerShape(12.dp))
+        Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(if (on) Ph.AmberWash else androidx.compose.ui.graphics.Color.Transparent)
+            .border(1.dp, if (on) Ph.AmberLine else Ph.Line, RoundedCornerShape(12.dp))
             .clickable(onClickLabel = description) { onClick() },
         contentAlignment = Alignment.Center,
-    ) { PhIcon(icon, Ph.TextSoft, 20.dp, description) }
+    ) { PhIcon(icon, if (on) Ph.Amber else Ph.TextSoft, 20.dp, description) }
 }
 
 @Composable
@@ -688,7 +714,7 @@ private fun EmptyState(modifier: Modifier, hasKey: Boolean, project: String? = n
         TrustLine()
         if (hasKey) {
             Spacer(Modifier.height(14.dp))
-            Text("‹  swipe for routines", style = Ph.monoSmall.copy(color = Ph.Muted.copy(alpha = 0.7f)))
+            Text("swipe sideways for Daily / Code", style = Ph.monoSmall.copy(color = Ph.Muted.copy(alpha = 0.7f)))
         }
         Spacer(Modifier.height(140.dp))
     }
@@ -816,106 +842,115 @@ private fun NeedsYou(t: TaskUi) {
     }
 }
 
+/** How warm the selection light is (0..1), set by [SelectionPanel] from what the chosen chats cost. */
+private var selectionHeat by androidx.compose.runtime.mutableFloatStateOf(0f)
+
 /**
- * Swipe left to delete (with undo), right to archive (or restore, in Archived).
- * - It only counts as a swipe when the drag is clearly sideways; otherwise the list scrolls.
- * - Nothing happens until you lift your finger: drag back before letting go and it's cancelled.
- * - Crossing the threshold ticks (and back again ticks lighter); holding there buzzes firmly.
+ * In Saturn's place while chats are selected: what they add up to (cost and tokens from pi's session files, the work
+ * they took, the models, when), growing as you pick more. Home draws the light behind it.
  */
 @Composable
-private fun SwipeCard(t: TaskUi, enabled: Boolean, content: @Composable () -> Unit) {
-    val view = androidx.compose.ui.platform.LocalView.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val canArchive = t.status !in ACTIVE
-    val offset = remember { androidx.compose.animation.core.Animatable(0f) }
-    var width by remember { mutableStateOf(1f) }
-    var armed by remember { mutableStateOf(false) }
-    val threshold = width * 0.38f
-    fun tick(c: Int) { view.buzz(c) }
-    val armOn = if (android.os.Build.VERSION.SDK_INT >= 34) android.view.HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE else android.view.HapticFeedbackConstants.CONTEXT_CLICK
-    val armOff = if (android.os.Build.VERSION.SDK_INT >= 34) android.view.HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE else android.view.HapticFeedbackConstants.CLOCK_TICK
-
-    Box(Modifier.onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }.pointerInput(enabled, canArchive) {
-        if (!enabled) return@pointerInput
-        val slop = viewConfiguration.touchSlop
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            var dx = 0f; var dy = 0f
-            // 1. Decide the direction: clearly sideways, or leave it to the list.
-            var horizontal = false
-            while (true) {
-                val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                val c = e.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-                if (!c.pressed) return@awaitEachGesture
-                val d = c.positionChange()
-                dx += d.x; dy += d.y
-                if (kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) >= kotlin.math.abs(dx) * 0.8f) return@awaitEachGesture
-                if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.6f) { horizontal = true; c.consume(); break }
-            }
-            if (!horizontal) return@awaitEachGesture
-            // 2. Follow the finger; tick on crossing the threshold, buzz if held there.
-            val velocity = androidx.compose.ui.input.pointer.util.VelocityTracker()
-            var heldSince = 0L; var buzzed = false
-            var pos = 0f
-            while (true) {
-                val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                val c = e.changes.firstOrNull { it.id == down.id } ?: break
-                velocity.addPosition(c.uptimeMillis, c.position)
-                if (!c.pressed) break
-                val d = c.positionChange().x
-                c.consume()
-                pos += d
-                // Right is archive: only for finished tasks; otherwise it barely moves.
-                val shown = when {
-                    pos > 0 && !canArchive -> kotlin.math.min(pos * 0.15f, 24.dp.toPx())
-                    kotlin.math.abs(pos) > threshold -> kotlin.math.sign(pos) * (threshold + (kotlin.math.abs(pos) - threshold) * 0.45f)
-                    else -> pos
-                }
-                scope.launch { offset.snapTo(shown) }
-                val nowArmed = kotlin.math.abs(shown) >= threshold && !(pos > 0 && !canArchive)
-                if (nowArmed != armed) { armed = nowArmed; tick(if (nowArmed) armOn else armOff); heldSince = c.uptimeMillis; buzzed = false }
-                if (armed && kotlin.math.abs(d) > 2f) heldSince = c.uptimeMillis
-                if (armed && !buzzed && c.uptimeMillis - heldSince > 550) { buzzed = true; tick(android.view.HapticFeedbackConstants.LONG_PRESS) }
-            }
-            // 3. Let go: do it only if still past the threshold (or flung hard that way).
-            val vx = velocity.calculateVelocity().x
-            val toLeft = offset.value < 0
-            val fling = kotlin.math.abs(vx) > 2200f && kotlin.math.sign(vx) == kotlin.math.sign(offset.value) && kotlin.math.abs(offset.value) > threshold * 0.4f
-            val go = (armed || fling) && !(!toLeft && !canArchive)
-            armed = false
-            scope.launch {
-                if (go) {
-                    if (fling) tick(android.view.HapticFeedbackConstants.CONFIRM)
-                    offset.animateTo(if (toLeft) -width * 1.1f else width * 1.1f, androidx.compose.animation.core.tween(180))
-                    if (toLeft) UiStore.deleteWithUndo(t) else UiStore.setArchived(t, !t.archived)
-                    offset.snapTo(0f)
-                } else offset.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow))
-            }
+private fun SelectionPanel(chosen: List<TaskUi>, modifier: Modifier = Modifier) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    // Every reply's usage, grouped by session; read once when selecting starts (Usage caches the files).
+    val bySession by androidx.compose.runtime.produceState<Map<String, List<io.github.pimobile.runtime.Usage.Reply>>?>(null) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { io.github.pimobile.runtime.Usage.scan(ctx).groupBy { it.sessionId } }.getOrDefault(emptyMap())
         }
-    }) {
-        // What's underneath: delete (left) or archive/restore (right); the icon grows once armed.
-        val o = offset.value
-        if (o != 0f) {
-            val delete = o < 0
-            val ready = kotlin.math.abs(o) >= threshold
-            Row(Modifier.matchParentSize().clip(RoundedCornerShape(18.dp))
-                .background(if (delete) Ph.RedWash else Ph.AmberWash)
-                .border(1.dp, if (delete) androidx.compose.ui.graphics.Color(0xFF3A2A28) else Ph.AmberLine, RoundedCornerShape(18.dp))
-                .padding(horizontal = 22.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (delete) Arrangement.End else Arrangement.Start) {
-                val (icon, label, color) = when {
-                    delete -> Triple(PhIcons.Trash, if (ready) "Release to delete" else "Delete", Ph.Red)
-                    t.archived -> Triple(PhIcons.Archive, if (ready) "Release to restore" else "Restore", Ph.Amber)
-                    else -> Triple(PhIcons.Archive, if (ready) "Release to archive" else "Archive", Ph.Amber)
-                }
-                val scale by androidx.compose.animation.core.animateFloatAsState(if (ready) 1.25f else 1f, androidx.compose.animation.core.spring(0.5f), label = "arm")
-                if (delete) Text(label, style = Ph.mono.copy(color = color), modifier = Modifier.padding(end = 10.dp))
-                PhIcon(icon, color, 20.dp, modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale })
-                if (!delete) Text(label, style = Ph.mono.copy(color = color), modifier = Modifier.padding(start = 10.dp))
-            }
-        }
-        Box(Modifier.graphicsLayer { translationX = offset.value }) { content() }
     }
+    val replies = chosen.flatMap { bySession?.get(it.task.sessionId).orEmpty() }
+    val cost = if (bySession == null) chosen.sumOf { it.cost } else replies.sumOf { it.cost }
+    val tokens = replies.sumOf { it.tokens }
+    val input = replies.sumOf { it.input }; val output = replies.sumOf { it.output }
+    val cached = replies.sumOf { it.cacheRead + it.cacheWrite }
+    val steps = chosen.sumOf { t -> (if (t.items.isNotEmpty()) t.tools.size else t.stepsDone) ?: 0 }
+    val work = chosen.sumOf { it.workMs }
+    val models = replies.groupingBy { it.model }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.filter { it.isNotBlank() }
+    val span = replies.takeIf { it.isNotEmpty() }?.let { r ->
+        val f = java.text.SimpleDateFormat("d MMM", Locale.getDefault())
+        val a = f.format(java.util.Date(r.minOf { it.at })); val b = f.format(java.util.Date(r.maxOf { it.at }))
+        if (a == b) a else "$a – $b"
+    }
+    val top = if (chosen.size > 1 && bySession != null) chosen.maxByOrNull { t -> bySession!![t.task.sessionId].orEmpty().sumOf { it.cost } } else null
+
+    // How warm the light behind the panel gets (drawn by home, behind the top bar too): $0 → 0, ~$10 → 1.
+    val warm = Color(0xFFE08A3A)
+    androidx.compose.runtime.SideEffect { selectionHeat = (kotlin.math.ln(1.0 + cost * 4) / kotlin.math.ln(41.0)).toFloat().coerceIn(0f, 1f) }
+    Box(modifier.fillMaxWidth().padding(top = 8.dp, bottom = 14.dp)) {
+        val shape = RoundedCornerShape(22.dp)
+        Column(Modifier.fillMaxWidth().clip(shape).background(Ph.Surface.copy(alpha = 0.5f)).border(1.dp, Ph.AmberLine, shape)
+            .padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            @Composable fun Roll(v: String, style: androidx.compose.ui.text.TextStyle) =
+                androidx.compose.animation.AnimatedContent(v, label = "roll", transitionSpec = {
+                    (androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 2 }) togetherWith
+                        (androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { -it / 2 })
+                }) { Text(it, style = style, maxLines = 1) }
+            Text(if (chosen.size == 1) "1 CHAT SELECTED" else "${chosen.size} CHATS SELECTED", style = Ph.label.copy(color = Ph.Amber))
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Roll(if (bySession == null && cost == 0.0) "…" else money(cost),
+                    Ph.mono.copy(fontSize = 34.sp, fontWeight = FontWeight.SemiBold, color = Ph.Text))
+                Text("spent", style = Ph.mono.copy(color = Ph.Muted), modifier = Modifier.padding(bottom = 6.dp))
+            }
+            Row(Modifier.fillMaxWidth()) {
+                @Composable fun Stat(v: String, label: String, m: Modifier) = Column(m) {
+                    Roll(v, Ph.mono.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Ph.Text))
+                    Text(label, style = Ph.monoSmall.copy(color = Ph.Muted))
+                }
+                Stat(if (bySession == null) "…" else tokensShort(tokens), "tokens", Modifier.weight(1f))
+                Stat(if (steps > 0) "$steps" else "–", if (steps == 1) "step" else "steps", Modifier.weight(1f))
+                Stat(if (work >= 1000) workTime(work) else "–", "of work", Modifier.weight(1f))
+            }
+            // Where the tokens went: what was sent, what came back, and what the cache served.
+            if (tokens > 0) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val parts = listOf(Triple("sent", input, Ph.Amber), Triple("written", output, warm), Triple("cached", cached, Ph.LineStrong))
+                    .filter { it.second > 0 }
+                val total = parts.sumOf { it.second }.coerceAtLeast(1)
+                Row(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    parts.forEach { (_, n, c) ->
+                        val f by androidx.compose.animation.core.animateFloatAsState(n.toFloat() / total, label = "part")
+                        if (f > 0.002f) Box(Modifier.weight(f).fillMaxHeight().background(c))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    parts.forEach { (l, n, c) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(Modifier.size(6.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c))
+                            Text("$l ${tokensShort(n)}", style = Ph.monoSmall.copy(color = Ph.TextSoft))
+                        }
+                    }
+                }
+            }
+            val facts = listOfNotNull(
+                models.takeIf { it.isNotEmpty() }?.let { m -> m.take(2).joinToString(", ") + if (m.size > 2) " +${m.size - 2}" else "" },
+                span,
+                replies.size.takeIf { it > 0 }?.let { if (it == 1) "1 reply" else "$it replies" },
+            )
+            if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), style = Ph.monoSmall.copy(color = Ph.TextSoft), maxLines = 2,
+                overflow = TextOverflow.Ellipsis)
+            top?.let { t ->
+                val c = bySession!![t.task.sessionId].orEmpty().sumOf { it.cost }
+                if (c > 0) Text("most: ${t.title.take(40)} · ${money(c)}", style = Ph.monoSmall.copy(color = Ph.Muted), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+private fun money(v: Double) = when {
+    v == 0.0 -> "$0"
+    v < 0.01 -> "<$0.01"
+    else -> String.format(Locale.US, "$%.2f", v)
+}
+
+private fun tokensShort(n: Long) = when {
+    n >= 1_000_000 -> String.format(Locale.US, "%.1fM", n / 1e6)
+    n >= 1_000 -> String.format(Locale.US, "%.0fk", n / 1e3)
+    else -> n.toString()
+}
+
+private fun workTime(ms: Long): String {
+    val s = ms / 1000
+    return when { s < 60 -> "${s}s"; s < 3600 -> "${s / 60}m ${s % 60}s"; else -> "${s / 3600}h ${s % 3600 / 60}m" }
 }
 
 @Composable

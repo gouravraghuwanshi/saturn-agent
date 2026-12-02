@@ -71,6 +71,9 @@ object BrowserManager {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            // Saturn opens its own artifacts (file://…) to check how they look; web pages still can't read files
+            // (file access from web origins stays off).
+            settings.allowFileAccess = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
             settings.builtInZoomControls = true
@@ -90,6 +93,21 @@ object BrowserManager {
         view.loadDataWithBaseURL(null, "<title>pimobile-$taskId</title>", "text/html", "utf-8", null)
         pages[taskId] = page
         return page
+    }
+
+    /** Draws the task's page into a bitmap on the main thread; returns it as base64 JPEG. */
+    fun snapshot(taskId: String): String {
+        val bmp = onMain {
+            val v = pages[taskId]?.view ?: error("no browser page for this task yet")
+            check(v.width > 0 && v.height > 0) { "browser not laid out" }
+            android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888).also { b ->
+                v.draw(android.graphics.Canvas(b))
+            }
+        }
+        // Phones are ~1080 px wide; half size is plenty for the model and keeps the image small.
+        val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, bmp.width / 2, bmp.height / 2, true)
+        val bytes = java.io.ByteArrayOutputStream().also { scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, it) }.toByteArray()
+        return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
     }
 
     fun close(taskId: String) = main.post {

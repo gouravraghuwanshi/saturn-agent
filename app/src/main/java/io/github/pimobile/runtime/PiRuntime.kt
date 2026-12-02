@@ -316,6 +316,9 @@ This chat is in Saturn's coding mode: a software project. Work like a careful se
         "NPM_CONFIG_UPDATE_NOTIFIER" to "false",
         "NPM_CONFIG_FUND" to "false",
         "SATURN_ARTIFACTS" to artifacts.path,
+        // pi-mcp-adapter: never open MCP App pages (they'd pull you into the browser mid-task); tools still
+        // return their results inline. Harmless without the adapter.
+        "MCP_UI_VIEWER" to "none",
         // gh runs through the system loader, so it can't find itself: tell it (git credential helpers use this).
         "GH_PATH" to File(bin, "gh").path,
         // pi (and other CLIs) then use termux-clipboard-set/get and Termux-friendly TUI redraws;
@@ -480,7 +483,11 @@ This chat is in Saturn's coding mode: a software project. Work like a careful se
             |  it is previewed in an Android WebView, so make it look good on a phone screen).
             |- Use a subfolder for a multi-file artifact. Do not put project source code here — code
             |  belongs in the task's working directory.
-            |- After saving, tell the user the file name and that it is in Artifacts.
+            |- Check anything visual before you say it's done: open it in your browser
+            |  (browser_navigate to file://<full path>), take a browser_screenshot and look at it. Fix what's wrong
+            |  (cut-off or overlapping text, empty areas, broken layout, unreadable colours) and look again. Images:
+            |  read them. PDFs: render pages to images (see the mode notes). One careful pass is usually enough.
+            |- After saving, tell the user the file name and that it is in Artifacts (the chat shows a card for it).
             |
             |## Environment
             |A Linux-like userland on Android: bash, node, npm/npx, git, curl, ripgrep (rg: filter files with

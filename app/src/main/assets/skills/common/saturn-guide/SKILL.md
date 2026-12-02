@@ -73,9 +73,17 @@ read pi's own docs (paths are in your system prompt).
   tools; `apk add` / `pip install` get Linux and Python packages. `saturn-fetch` shows system info.
 - Settings → Check Saturn's tools tests that everything works.
 
+## Connectors (Settings → Connectors)
+Tools for other apps, through MCP servers. One-tap: Notion, GitHub (uses Saturn's GitHub sign-in), Linear,
+Jira & Confluence, Canva, Stripe, Sentry, Hugging Face, Context7, DeepWiki. "Another one" takes any MCP
+address (Composio, Zapier, a company's own server) and an optional API key. Ones that need it show
+"Sign in", which opens the service's page in the browser; sign-ins stay on the phone. Each can be switched
+off or removed. Chats pick up changes with their next message. Saved in ~/.pi/agent/mcp.json, so add-ons
+like pi-mcp-adapter use the same list.
+
 ## Settings (gear icon)
 Groups: Home, Appearance (Pure black, Haptics), Connections (Accounts & API keys, Default model, GitHub,
-Your computers for ssh), Phone (Phone features, Files on this phone, Do Not Disturb access, Modify
+Connectors, Your computers for ssh), Phone (Phone features, Files on this phone, Do Not Disturb access, Modify
 system settings, Install apps, Voice), Your data (Memory / "Remember things about me", Usage, Backup &
 restore, Privacy), Advanced (Run scripts directly), About (About Saturn, Check for updates).
 - **Memory**: Saturn can remember facts about you across chats; view or clear them in Settings → Memory.

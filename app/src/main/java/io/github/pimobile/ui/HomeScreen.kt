@@ -355,15 +355,9 @@ fun HomeScreen(
             if (selecting) Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 IconBox(PhIcons.Close, "Clear selection", hint = "Stop selecting") { selected.clear() }
-                Column(Modifier.weight(1f)) {
-                    // Compact, so it fits beside five buttons: the count, and "all"/"none" under it.
-                    Text("${selected.size}", maxLines = 1, style = Ph.mono.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ph.Text))
-                    val visibleIds = projectTasks.filterNot { it.hidden }.map { it.task.id }
-                    Text(if (selected.size < visibleIds.size) "all" else "none", maxLines = 1, style = Ph.monoSmall.copy(color = Ph.Amber),
-                        modifier = Modifier.clickable {
-                            if (selected.size < visibleIds.size) { selected.clear(); selected.addAll(visibleIds) } else selected.clear()
-                        }.padding(vertical = 2.dp))
-                }
+                // Just the count, so it fits beside five buttons.
+                Text("${selected.size}", maxLines = 1, modifier = Modifier.weight(1f).padding(start = 4.dp),
+                    style = Ph.mono.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ph.Text))
                 // Move the selected chats to the other mode (their project stays where it is).
                 val to = UiStore.mode.other()
                 IconBox(PhIcons.Swap, "Move to ${to.label}", hint = "Moves the selected chats to ${to.label} mode") {
@@ -409,6 +403,16 @@ fun HomeScreen(
                 IconBox(PhIcons.Clock, if (page == 1) "Back to tasks" else "Routines", on = page == 1,
                     hint = if (page == 1) "Show your chats again" else "Tasks Saturn runs on a schedule") {
                     page = 1 - page; hostView.buzz(android.view.HapticFeedbackConstants.SEGMENT_TICK) }
+                // Usage and the store step aside once the list scrolls up (the small Saturn needs the room); both are
+                // also in the Saturn menu.
+                androidx.compose.animation.AnimatedVisibility(collapse < 0.5f,
+                    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandHorizontally(),
+                    exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkHorizontally()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        IconBox(PhIcons.Chart, "Usage", hint = "What the AI has cost, and tokens") { onUsage() }
+                        IconBox(PhIcons.Cube, "Extension store", hint = "Add-ons for Saturn from pi.dev") { onStore() }
+                    }
+                }
                 IconBox(PhIcons.Settings, "Settings", hint = "Models, sign-in, look and more") { sheet = "settings" }
             }
 

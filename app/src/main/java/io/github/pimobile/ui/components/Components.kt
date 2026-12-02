@@ -292,10 +292,40 @@ fun CodeBlock(code: String) {
 
 // ------------------------------------------------------------------- tools
 
-/** The most useful argument of a tool call, for one-line summaries. */
-fun toolTarget(name: String, args: JSONObject): String =
-    listOf("path", "command", "pattern", "url", "query").firstNotNullOfOrNull { args.optString(it).ifBlank { null } }
+/** The most useful argument of a tool call, for one-line summaries. Connector calls read as "search repositories". */
+fun toolTarget(name: String, args: JSONObject): String {
+    mcpCall(name, args)?.let { (server, tool) -> if (tool != null) return toolWords(tool, server) }
+    return listOf("path", "command", "pattern", "url", "query").firstNotNullOfOrNull { args.optString(it).ifBlank { null } }
         ?.lineSequence()?.first() ?: args.keys().asSequence().firstOrNull()?.let { args.optString(it) }.orEmpty()
+}
+
+/** A step's name as people say it: connector calls show the service ("GitHub"), not mcp__github__…. */
+fun toolName(name: String, args: JSONObject): String =
+    mcpCall(name, args)?.first?.let { serviceTitle(it) } ?: name
+
+/** (server, tool) for a connector call: pi's own mcp__server__tool names, or the mcp proxy tool of add-ons. */
+private fun mcpCall(name: String, args: JSONObject): Pair<String, String?>? = when {
+    name.startsWith("mcp__") -> name.removePrefix("mcp__").split("__", limit = 2).let { p ->
+        p[0] to (p.getOrNull(1) ?: args.optString("tool").ifBlank { null }) }
+    name == "mcp" -> {
+        val tool = args.optString("tool").ifBlank { null }
+        val server = args.optString("server").ifBlank { null } ?: tool?.substringBefore('_', "")?.ifBlank { null }
+        server?.let { it to tool }
+    }
+    else -> null
+}
+
+private fun serviceTitle(server: String): String {
+    val key = server.lowercase().replace('_', '-')
+    return io.github.pimobile.runtime.Connectors.SUGGESTED.firstOrNull { it.name == key }?.title
+        ?: key.replace('-', ' ').replaceFirstChar { it.uppercase() }
+}
+
+private fun toolWords(tool: String, server: String): String {
+    val t = tool.removePrefix("mcp__").removePrefix(server + "__")
+    val bare = listOf(server, server.replace('-', '_')).fold(t) { acc, s -> acc.removePrefix(s + "_") }
+    return bare.replace(Regex("[_\\-]+"), " ").trim().ifBlank { t }
+}
 
 /** (+added, -removed) line counts for edit/write calls. */
 fun diffStats(t: Item.Tool): Pair<Int, Int>? = when (t.name) {
@@ -341,7 +371,7 @@ fun ToolRow(t: Item.Tool, divider: Boolean) {
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(icon, style = Ph.mono.copy(color = iconColor))
-            Text(t.name, style = Ph.mono.copy(color = Ph.Text))
+            Text(toolName(t.name, t.args), style = Ph.mono.copy(color = Ph.Text))
             Text(toolTarget(t.name, t.args), style = Ph.mono, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
             diffStats(t)?.let { (a, d) ->

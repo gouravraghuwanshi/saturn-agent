@@ -46,14 +46,14 @@ import io.github.pimobile.ui.theme.Ph
 @Composable
 internal fun ConnectorsSheet(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    LaunchedEffect(Unit) { Connectors.init(ctx); Connectors.message = null; Connectors.refresh() }
+    LaunchedEffect(Unit) { Connectors.init(ctx); Connectors.opened() }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var custom by remember { mutableStateOf(false) }
 
-    PhSheet({ Connectors.cancelSignIn(); onDismiss() }) {
+    PhSheet({ Connectors.closed(); onDismiss() }) {
         Column(Modifier.fillMaxHeight(0.92f).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Connectors", style = Ph.heading)
@@ -63,31 +63,34 @@ internal fun ConnectorsSheet(onDismiss: () -> Unit) {
             Connectors.message?.let { Text(it, style = Ph.monoSmall.copy(color = if (it.startsWith("Signed in")) Ph.Green else Ph.Red)) }
 
             // Yours
-            if (Connectors.servers.isNotEmpty() || Connectors.loading) {
+            val pending = Connectors.configured - Connectors.servers.map { it.name }.toSet()
+            if (Connectors.servers.isNotEmpty() || Connectors.loading || pending.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Yours", style = Ph.title.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
                     Text(if (Connectors.loading) "checking…" else "check again", style = Ph.mono.copy(color = Ph.Cyan, fontSize = 12.sp),
                         modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !Connectors.loading) { Connectors.refresh() }.padding(6.dp))
                 }
-                if (Connectors.servers.isEmpty()) Text("Connecting…", style = Ph.monoSmall)
-                Connectors.servers.forEach { s -> ServerCard(s) }
+                Connectors.servers.filter { it.name in Connectors.configured }.forEach { s -> ServerCard(s) }
+                pending.forEach { n -> Text("$n · connecting…", style = Ph.monoSmall, modifier = Modifier.padding(start = 4.dp)) }
             }
 
             // Add
             Text("Add a connector", style = Ph.title.copy(fontSize = 14.sp), modifier = Modifier.padding(top = 6.dp))
-            val have = Connectors.servers.map { it.name }.toSet()
+            // Every suggestion keeps its place; added ones just say so (chips used to reflow under your finger).
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Connectors.SUGGESTED.filter { it.name !in have }.forEach { sg ->
-                    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Ph.Ground).border(1.dp, Ph.Line, RoundedCornerShape(12.dp))
-                        .clickable {
+                Connectors.SUGGESTED.forEach { sg ->
+                    val added = sg.name in Connectors.configured
+                    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Ph.Ground)
+                        .border(1.dp, if (added) Ph.Green.copy(alpha = 0.5f) else Ph.Line, RoundedCornerShape(12.dp))
+                        .clickable(enabled = !added) {
                             error = if (sg.github && GitHub.user == null) "Sign in to GitHub first (Settings → GitHub)"
                             else Connectors.add(sg.name, sg.url, github = sg.github, description = sg.what)
                         }.padding(horizontal = 12.dp, vertical = 9.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            PhIcon(PhIcons.Plus, Ph.Amber, 12.dp)
-                            Text(sg.title, style = Ph.title.copy(fontSize = 13.sp))
+                            if (added) Text("✓", style = Ph.mono.copy(color = Ph.Green, fontSize = 12.sp)) else PhIcon(PhIcons.Plus, Ph.Amber, 12.dp)
+                            Text(sg.title, style = Ph.title.copy(fontSize = 13.sp, color = if (added) Ph.Muted else Ph.Text))
                         }
-                        Text(sg.what, style = Ph.monoSmall.copy(fontSize = 10.sp), maxLines = 1)
+                        Text(if (added) "Added" else sg.what, style = Ph.monoSmall.copy(fontSize = 10.sp), maxLines = 1)
                     }
                 }
             }
@@ -115,7 +118,7 @@ internal fun ConnectorsSheet(onDismiss: () -> Unit) {
                     }
                 }
             }
-            Text("Saturn looks up a connector's tools when a task needs them. Chats pick up changes with their next message.",
+            Text("Saturn looks up a connector's tools when a task needs them. Chats pick up changes once you close this screen.",
                 style = Ph.monoSmall.copy(fontSize = 11.sp), modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
         }
     }

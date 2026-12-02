@@ -1,6 +1,6 @@
 ---
 name: pdf
-description: Use this skill whenever the user wants to do anything with PDF files. This includes reading or extracting text/tables from PDFs, combining or merging multiple PDFs into one, splitting PDFs apart, rotating pages, adding watermarks, creating new PDFs, filling PDF forms, encrypting/decrypting PDFs, extracting images, and OCR on scanned PDFs to make them searchable. If the user mentions a .pdf file or asks to produce one, use this skill.
+description: "Anything with PDF files: read or extract text/tables, merge, split, rotate, watermark, create, fill forms, encrypt/decrypt, extract images, OCR scans. Use whenever the user mentions a .pdf or asks for one."
 license: Apache-2.0 (LICENSE.txt). Adapted for Saturn; see NOTICE.md
 ---
 

@@ -85,6 +85,11 @@ fun SettingsSheet(onDismiss: () -> Unit) {
                 Item(PhIcons.Branch, "GitHub", GitHub.user?.let { "Signed in as $it" } ?: "Not connected",
                     subColor = if (GitHub.user != null) Ph.Green else Ph.TextBody) { open = "github" }
                 Divider()
+                val cctx = androidx.compose.ui.platform.LocalContext.current
+                val connectors = remember(open) { io.github.pimobile.runtime.Connectors.init(cctx); io.github.pimobile.runtime.Connectors.configuredCount() }
+                Item(PhIcons.Cube, "Connectors", if (connectors == 0) "Notion, GitHub, Linear and more for Saturn to use"
+                    else "$connectors connector${if (connectors == 1) "" else "s"}") { open = "connectors" }
+                Divider()
                 Item(PhIcons.Terminal, "Your computers",
                     Computers.hosts.joinToString(" · ") { it.alias }.ifEmpty { "Work on a laptop or server over SSH" }) { open = "computers" }
             }
@@ -149,6 +154,7 @@ fun SettingsSheet(onDismiss: () -> Unit) {
         "memory" -> MemorySheet { open = null }
         "github" -> GitHubSheet { open = null }
         "computers" -> ComputersSheet { open = null }
+        "connectors" -> ConnectorsSheet { open = null }
         "permissions" -> PermissionsSheet { open = null }
         "diagnostics" -> DiagnosticsSheet { open = null }
         "backup" -> BackupSheet { open = null }

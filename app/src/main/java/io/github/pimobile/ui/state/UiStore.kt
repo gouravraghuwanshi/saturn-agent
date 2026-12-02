@@ -1295,6 +1295,9 @@ object UiStore : TaskManager.Listener {
             "notify" -> {
                 val msg = r.optString("message")
                 if (msg.startsWith("pimobile:")) runCatching { appEvent(ui, JSONObject(msg.removePrefix("pimobile:"))) }
+                // Saturn turns MCP App pages off on purpose (MCP_UI_VIEWER=none); pi-mcp-adapter's note about it
+                // (with a localhost link and ssh advice) means nothing on a phone.
+                else if (msg.startsWith("MCP UI window suppressed")) Unit
                 else ui.items.add(Item.Notice(ui.key("n"), msg, r.optString("notifyType") == "error"))
             }
         }

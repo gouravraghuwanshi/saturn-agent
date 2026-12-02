@@ -1,0 +1,1 @@
+Saturn 1.2.5. A leaner first message: browser tools load only when Saturn opens a page, and skill descriptions are shorter. Session info now shows the model the chat actually uses.

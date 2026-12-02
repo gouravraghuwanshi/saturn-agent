@@ -244,7 +244,19 @@ export default function (pi) {
     description: "Capture what the browser currently shows, as an image.",
     parameters: Type.Object({}),
     async run() {
-      const { data } = await send("Page.captureScreenshot", { format: "jpeg", quality: 60 });
+      // CDP capture first; if it stalls (the page is hidden behind the chat), the app draws the page itself.
+      let data;
+      try {
+        data = (await Promise.race([
+          send("Page.captureScreenshot", { format: "jpeg", quality: 60 }),
+          new Promise((_, fail) => setTimeout(() => fail(new Error("slow")), 6000)),
+        ])).data;
+      } catch {
+        const res = await fetch(`${BASE}/shot?task=${encodeURIComponent(TASK)}`, { signal: AbortSignal.timeout(15000) });
+        const body = await res.text();
+        if (!res.ok) throw new Error(`screenshot failed: ${body}`);
+        data = body;
+      }
       return { content: [{ type: "image", data, mimeType: "image/jpeg" }], details: {} };
     },
   });

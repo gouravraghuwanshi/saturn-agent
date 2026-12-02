@@ -32,6 +32,10 @@ sealed class Item(val key: String) {
         var output by mutableStateOf("")
         /** The tool's structured result (`details`), live while it runs: what rich cards (crew, checklist, progress) are drawn from. */
         var details by mutableStateOf<JSONObject?>(null)
+        /** Files this step made or changed in the chat's artifacts folder (shown as cards under the work). */
+        var made by mutableStateOf<List<java.io.File>>(emptyList())
+        /** Made while you watched: its cards arrive with an animation (once). */
+        var madeLive = false
     }
 
     class Notice(key: String, val text: String, val error: Boolean) : Item(key)
@@ -47,6 +51,8 @@ enum class ToolState { RUNNING, DONE, ERROR }
 /** Observable UI state for one task. */
 class TaskUi(val task: TaskManager.Task) {
     val items = mutableStateListOf<Item>()
+    /** The artifacts folder (path -> modified time) when the running step started; new files are diffed from it. */
+    internal var artifactSnap: Map<String, Long>? = null
     var status by mutableStateOf(task.status)
     var title by mutableStateOf(task.title)
     var archived by mutableStateOf(task.archived)
@@ -1125,7 +1131,7 @@ object UiStore : TaskManager.Listener {
                     TaskManager.command(ui.task, JSONObject().put("type", "get_messages"))
                 }
             }
-            "agent_start" -> { ui.runStartedAt = System.currentTimeMillis(); ui.lastError = null; ui.ended = null }
+            "agent_start" -> { ui.runStartedAt = System.currentTimeMillis(); ui.lastError = null; ui.ended = null; ui.artifactSnap = null }
             TaskManager.FORCE_STOPPED -> {
                 ui.runStartedAt?.let { ui.workMs += System.currentTimeMillis() - it }
                 ui.ended = "stopped"
@@ -1183,6 +1189,7 @@ object UiStore : TaskManager.Listener {
             }
             "tool_execution_start" -> {
                 if (r.optString("toolName").startsWith("browser_")) ui.browsing = true
+                if (ui.artifactSnap == null) ui.artifactSnap = artifactFiles(ui)
                 ui.items.add(
                 Item.Tool(ui.key("t"), r.optString("toolCallId"), r.optString("toolName"), r.optJSONObject("args") ?: JSONObject())
                 )
@@ -1196,6 +1203,13 @@ object UiStore : TaskManager.Listener {
                 it.output = resultText(r.optJSONObject("result"))
                 r.optJSONObject("result")?.optJSONObject("details")?.let { d -> it.details = d }
                 it.state = if (r.optBoolean("isError")) ToolState.ERROR else ToolState.DONE
+                ui.artifactSnap?.let { before ->
+                    val now = artifactFiles(ui)
+                    val fresh = now.filter { (p, t) -> before[p].let { b -> b == null || t > b } }.keys
+                        .map { java.io.File(it) }.sortedBy { f -> f.lastModified() }
+                    ui.artifactSnap = now
+                    if (fresh.isNotEmpty()) { it.madeLive = true; it.made = fresh }
+                }
             }
             "auto_retry_start" -> ui.items.add(Item.Notice(ui.key("n"),
                 "Retrying (${r.optInt("attempt")}/${r.optInt("maxAttempts")}): ${r.optString("errorMessage")}", false))
@@ -1204,6 +1218,34 @@ object UiStore : TaskManager.Listener {
             "extension_ui_request" -> extensionUi(ui, r)
             "response" -> response(ui, r)
         }
+    }
+
+    /** Files in this chat's artifacts folder (path -> modified time); hidden files and huge trees skipped. */
+    private fun artifactFiles(ui: TaskUi): Map<String, Long> = runCatching {
+        runtime.artifactsFor(ui.task.cwd).walkTopDown().maxDepth(4).onEnter { !it.name.startsWith(".") }
+            .filter { it.isFile && !it.name.startsWith(".") }.take(3000).associate { it.path to it.lastModified() }
+    }.getOrDefault(emptyMap())
+
+    /** For a reopened chat: the artifacts a finished step wrote, from its path argument or paths in its command/output. */
+    private fun artifactsIn(ui: TaskUi, t: Item.Tool): List<java.io.File> {
+        val dir = runCatching { runtime.artifactsFor(ui.task.cwd).canonicalPath }.getOrNull() ?: return emptyList()
+        val texts = when (t.name) {
+            "write", "edit" -> listOf(t.args.optString("path"))
+            "bash" -> listOf(t.args.optString("command"), t.output.take(4000))
+            else -> return emptyList()
+        }
+        val home = runtime.home.path
+        val found = linkedSetOf<String>()
+        for (text in texts) {
+            if (t.name != "bash") {
+                val raw = text.replaceFirst(Regex("^~(?=/)"), home)
+                val f = if (raw.startsWith("/")) java.io.File(raw) else java.io.File(ui.task.cwd, raw)
+                runCatching { f.canonicalPath }.getOrNull()?.let { found += it }
+            } else Regex("(?:\\\$SATURN_ARTIFACTS|\\\$\\{SATURN_ARTIFACTS\\}|" + Regex.escape(dir) + ")/[^\\s'\"`)|;>]+").findAll(text).forEach { m ->
+                found += m.value.replace(Regex("^\\\$\\{?SATURN_ARTIFACTS\\}?"), dir).trimEnd('.', ',', ':')
+            }
+        }
+        return found.map { java.io.File(it) }.filter { it.isFile && it.path.startsWith(dir + "/") }.take(6)
     }
 
     /** Events from the bundled pimobile-app extension (tree navigation, reload). */
@@ -1367,6 +1409,7 @@ object UiStore : TaskManager.Listener {
                     it.output = resultText(m)
                     it.details = m.optJSONObject("details")
                     it.state = if (m.optBoolean("isError")) ToolState.ERROR else ToolState.DONE
+                    if (it.state == ToolState.DONE) it.made = artifactsIn(ui, it)
                 }
             }
         }

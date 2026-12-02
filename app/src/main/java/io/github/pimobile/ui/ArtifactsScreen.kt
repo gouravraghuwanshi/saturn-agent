@@ -67,12 +67,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val IMAGE = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
+internal val IMAGE = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
 private val TEXT = setOf("txt", "md", "markdown", "csv", "tsv", "json", "js", "ts", "css", "xml", "yaml", "yml",
     "sh", "py", "kt", "java", "c", "h", "go", "rs", "log", "ini", "toml", "svg")
 
 /** Accent per kind, so a grid of files reads at a glance. */
-private fun kindColor(f: File) = when {
+internal fun kindColor(f: File) = when {
     f.isDirectory -> Ph.TextSoft
     f.extension.lowercase() in setOf("html", "htm") -> Ph.Cyan
     f.extension.lowercase() in IMAGE -> Ph.Green
@@ -84,7 +84,7 @@ private fun list(dir: File): List<File> =
     (dir.listFiles()?.filterNot { it.name.startsWith(".") } ?: emptyList())
         .sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() })
 
-private fun size(f: File): String {
+internal fun size(f: File): String {
     if (f.isDirectory) return "${f.listFiles()?.size ?: 0} items"
     val b = f.length()
     return when { b < 1024 -> "$b B"; b < 1024 * 1024 -> "${b / 1024} KB"; else -> String.format(Locale.US, "%.1f MB", b / 1048576.0) }
@@ -236,7 +236,7 @@ private fun ArtifactCard(f: File, project: String?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ArtifactViewer(f: File, onClose: () -> Unit) {
+internal fun ArtifactViewer(f: File, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val ext = f.extension.lowercase()
     var confirmDelete by remember { mutableStateOf(false) }

@@ -606,7 +606,10 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                             when (b) {
                                 // Live while it's the last thing, or only a short note is being written after it
                                 // (the real answer folds it; a "Now let me…" between steps shouldn't).
-                                is Block.Work -> WorkBlock(b, live = running && i == blocks.lastIndex, startedAt = t.runStartedAt)
+                                is Block.Work -> {
+                                    WorkBlock(b, live = running && i == blocks.lastIndex, startedAt = t.runStartedAt)
+                                    MadeFiles(b.items.filterIsInstance<Item.Tool>())
+                                }
                                 is Block.Single -> Row1(t, b.item, b.hideThinking, latest = b.item === t.items.lastOrNull()) { sheet = it }
                             }
                         }

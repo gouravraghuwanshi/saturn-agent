@@ -102,6 +102,14 @@ object BrowserBridge {
                     .onFailure { e -> respondText(out, (e.message ?: e.toString()), 500) }
             }
             // DevTools serves its WebSocket targets under /devtools/page/<id>.
+            // Fallback screenshot: the app draws the task's WebView itself (CDP capture can stall while the
+            // browser is hidden behind the chat). Base64 JPEG as text.
+            rest.startsWith("/shot") -> {
+                val task = rest.substringAfter("task=", "").substringBefore('&').let { java.net.URLDecoder.decode(it, "UTF-8") }
+                runCatching { BrowserManager.snapshot(task) }
+                    .onSuccess { respondText(out, it) }
+                    .onFailure { e -> respondText(out, (e.message ?: e.toString()), 500) }
+            }
             rest.startsWith("/devtools/") -> proxy(req, rest, input, out)
             else -> respond(out, 404, "{}")
         }

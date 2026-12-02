@@ -388,6 +388,18 @@ This chat is in Saturn's coding mode: a software project. Work like a careful se
             f.writeText("#!/system/bin/sh\n[ -n \"${'$'}PIMOBILE_BROWSER_URL\" ] || { echo \"$name: not running inside Saturn\" >&2; exit 1; }\n$body\n")
             f.setExecutable(true, false)
         }
+        // saturn-fetch: neofetch-style system info, shown when the app Terminal opens.
+        val piVersion = runCatching {
+            Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(File(piCli.parentFile!!.parentFile!!.parentFile!!, "package.json").readText())?.groupValues?.get(1)
+        }.getOrNull() ?: "?"
+        val fetchScript = File(usr, "lib/saturn-fetch.bash")
+        fetchScript.writeText(ctx.assets.open("saturn-fetch.bash").bufferedReader().readText()
+            .replace("@VERSION@", io.github.pimobile.BuildConfig.VERSION_NAME).replace("@PI@", piVersion))
+        File(bin, "saturn-fetch").apply {
+            delete()
+            writeText("#!/system/bin/sh\nexec \"${File(bin, "bash").path}\" \"${fetchScript.path}\" \"${'$'}@\"\n")
+            setExecutable(true, false)
+        }
         // Linux programs (Alpine through proot): `linux`, and apk/apt/pkg/python/pip, which set it up on first use.
         val linux = File(bin, "linux")
         linux.delete()
@@ -550,7 +562,12 @@ This chat is in Saturn's coding mode: a software project. Work like a careful se
             |cd ~
             |PS1='\[\e[38;2;242;179;91m\]saturn\[\e[0m\] \[\e[38;2;111;183;204m\]\w\[\e[0m\] \$ '
             |alias ls='ls --color=auto' ll='ls -la'
-            |echo -e "\e[2mSaturn terminal · bash, node, npm, git, curl, rg · npm i -g <pkg> to install tools\e[0m"
+            |command -v neofetch >/dev/null || alias neofetch=saturn-fetch
+            |command -v fastfetch >/dev/null || alias fastfetch=saturn-fetch
+            |saturn-fetch
+            |printf '\e[2m %-18s%s\n' "npm i -g <pkg>" "node tools" "apk add <pkg>" "Linux programs (Alpine)" \
+            |  "pip install <pkg>" "Python packages" "linux" "open an Alpine shell" "saturn-fetch" "show this again"
+            |printf '\e[0m'
             |""".trimMargin() + "\n"
         )
     }

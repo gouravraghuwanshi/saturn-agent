@@ -1,0 +1,1 @@
+Saturn 1.2.4. Chats are named after what you asked. Connector steps read like "GitHub · search repositories". Sending a message shows "waiting for the model…" right away, with no flicker before the reply. Connectors opens instantly, and suggestions stay in place and show "Added". Faster artifact checks, screenshots and Terminal start, and Saturn avoids repeating tool calls.

@@ -369,7 +369,7 @@ object TaskManager {
                 if (task.session?.isAlive != true && !task.sleeping) {
                     setStatus(task, if (code == 0 || task.status == Status.STOPPED) Status.STOPPED else Status.FAILED)
                 }
-                emit(task, null, "pi exited ($code)")
+                emit(task, null, "Saturn exited ($code)")
             }
         })
         task.session = session

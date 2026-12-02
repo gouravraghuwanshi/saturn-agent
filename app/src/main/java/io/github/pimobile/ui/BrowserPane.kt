@@ -77,7 +77,7 @@ fun BrowserPane(t: TaskUi, onClose: () -> Unit, onTakeOver: () -> Unit) {
                     style = Ph.mono.copy(color = Ph.TextSoft), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
                 if (t.browsing) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PulseDot(Ph.Cyan, 6); Text("pi driving", style = Ph.monoSmall.copy(color = Ph.Cyan))
+                    PulseDot(Ph.Cyan, 6); Text("Saturn driving", style = Ph.monoSmall.copy(color = Ph.Cyan))
                 }
             }
             if (page != null && page.progress < 100) Box(Modifier.fillMaxWidth().height(2.dp).background(Ph.Chip)) {

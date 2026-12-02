@@ -133,7 +133,7 @@ object Control {
         val s = PiSession(runtime, null, runtime.home, object : PiSession.Listener {
             override fun onRecord(record: JSONObject) { main.post { handle(record) } }
             override fun onLog(line: String) {}
-            override fun onExit(code: Int) { main.post { if (login.running) { login.running = false; login.error = "pi exited ($code)" } } }
+            override fun onExit(code: Int) { main.post { if (login.running) { login.running = false; login.error = "sign-in stopped ($code)" } } }
         })
         session = s
         runCatching { s.start(TaskManager.sessionEnv + ("PIMOBILE_CONTROL" to "1")) }

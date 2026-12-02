@@ -106,6 +106,8 @@ object BrowserBridge {
             // browser is hidden behind the chat). Base64 JPEG as text.
             rest.startsWith("/shot") -> {
                 val task = rest.substringAfter("task=", "").substringBefore('&').let { java.net.URLDecoder.decode(it, "UTF-8") }
+                // ?hidden=1: only when the page isn't on screen (then CDP would stall); 409 tells the caller to use CDP.
+                if (rest.contains("hidden=1") && BrowserManager.shown == task) { respondText(out, "on screen", 409); return }
                 runCatching { BrowserManager.snapshot(task) }
                     .onSuccess { respondText(out, it) }
                     .onFailure { e -> respondText(out, (e.message ?: e.toString()), 500) }

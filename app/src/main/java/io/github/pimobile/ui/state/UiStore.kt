@@ -51,9 +51,9 @@ enum class ToolState { RUNNING, DONE, ERROR }
 /** Observable UI state for one task. */
 class TaskUi(val task: TaskManager.Task) {
     val items = mutableStateListOf<Item>()
-    /** The artifacts folder (path -> modified time) when the running step started; new files are diffed from it. */
-    internal var artifactSnap: Map<String, Long>? = null
     var status by mutableStateOf(task.status)
+    /** When a message went out to an idle chat, until its run starts: the chat shows it's waiting on the model right away. */
+    var sentAt by mutableStateOf<Long?>(null)
     var title by mutableStateOf(task.title)
     var archived by mutableStateOf(task.archived)
     /** Swiped to delete; gone from the list while its undo is offered. */
@@ -293,6 +293,7 @@ object UiStore : TaskManager.Listener {
     fun send(ui: TaskUi, text: String, followUp: Boolean = false, images: List<Attachment> = emptyList()) {
         val message = withImages(text, images)
         addUser(ui, message)
+        if (ui.status != Status.RUNNING && ui.status != Status.NEEDS_INPUT) ui.sentAt = System.currentTimeMillis()
         if (ui.status == Status.RUNNING) {
             TaskManager.command(ui.task, JSONObject().put("type", "prompt").put("message", message)
                 .put("streamingBehavior", if (followUp) "followUp" else "steer")
@@ -1083,7 +1084,10 @@ object UiStore : TaskManager.Listener {
         if (task.status == Status.NEEDS_INPUT && ui.status != Status.NEEDS_INPUT &&
             !watching(task.id)) io.github.pimobile.runtime.Notifier.show(app, ui,
                 "Task #${task.number} needs you", "Saturn is waiting for your answer: ${ui.title}")
+        // It failed or stopped before the run began (a status change, not an old one repeated).
+        if ((task.status == Status.FAILED || task.status == Status.STOPPED) && ui.status != task.status) ui.sentAt = null
         ui.status = task.status
+        if (task.status == Status.RUNNING || task.status == Status.STARTING || task.status == Status.NEEDS_INPUT) ui.sentAt = null   // the run is on: its own state takes over
         ui.title = task.title
         ui.archived = task.archived
         log?.let { l ->
@@ -1097,8 +1101,9 @@ object UiStore : TaskManager.Listener {
     }
 
     /**
-     * A new task is named after Saturn's first words back, not your prompt: once its first reply
-     * lands, the title becomes that reply's first sentence (unless you've renamed the task).
+     * Once a new task's first reply lands, it gets a tidy name (unless you've renamed it): the reply's
+     * own heading when it opens with one ("# Birthday card for Maya"), otherwise your request, cleaned up.
+     * First sentences of replies made poor names ("I've created…", "1. saturn-agent").
      */
     private fun agentTitle(ui: TaskUi, text: String) {
         if (text.isBlank()) return
@@ -1106,8 +1111,23 @@ object UiStore : TaskManager.Listener {
         if (users.size != 1 || ui.items.count { it is Item.Assistant && it.text.isNotBlank() } != 1) return
         val prompt = users[0].text.lineSequence().firstOrNull { it.isNotBlank() && !it.startsWith("[Attached image:") && !it.startsWith("[Attached file:") }
         if (prompt == null || ui.task.title != prompt.take(80)) return
-        val title = headline(text) ?: return
+        val heading = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.takeIf { it.startsWith("#") }
+        val title = heading?.let { headline(it) }?.takeIf { it.length >= 4 } ?: requestTitle(prompt) ?: return
+        if (title == ui.task.title) return
         TaskManager.rename(ui.task, title); ui.title = title
+    }
+
+    private val FILLER = Regex("^(?:(?:hey|hi|hello|ok(?:ay)?|so|yo)\\b[,!.]?\\s*)*(?:(?:can|could|would|will) (?:you|u)\\s+(?:please\\s+|pls\\s+)?|(?:please|pls|plz)\\s+|i (?:want|need|would like) (?:you )?to\\s+|i want\\s+|help me\\s+(?:to\\s+)?)*",
+        RegexOption.IGNORE_CASE)
+
+    /** A request as a card title: polite filler dropped, first sentence, capitalised, ≤ 60 characters. */
+    internal fun requestTitle(prompt: String): String? {
+        var s = prompt.trim().replace(Regex("\\s+"), " ").replace(Regex("[*_`]"), "")
+        s = s.replace(FILLER, "").trim()
+        Regex("[.!?](\\s|$)").findAll(s).map { it.range.first }.firstOrNull { it >= 12 }?.let { s = s.substring(0, it) }
+        s = s.trimEnd('.', '!', '?', ',', ' ').replace(Regex("\\s+(please|pls|plz)$", RegexOption.IGNORE_CASE), "")
+        if (s.length > 60) s = s.take(60).substringBeforeLast(' ').trimEnd(',', ';', ':', ' ') + "…"
+        return s.replaceFirstChar { it.uppercase() }.ifBlank { null }
     }
 
     /** The first sentence of [md] as plain text, short enough for a card title. */
@@ -1131,14 +1151,16 @@ object UiStore : TaskManager.Listener {
                     TaskManager.command(ui.task, JSONObject().put("type", "get_messages"))
                 }
             }
-            "agent_start" -> { ui.runStartedAt = System.currentTimeMillis(); ui.lastError = null; ui.ended = null; ui.artifactSnap = null }
+            "agent_start" -> { ui.runStartedAt = System.currentTimeMillis(); ui.lastError = null; ui.ended = null; val id = ui.task.id; scanner.execute { snaps.remove(id) } }
             TaskManager.FORCE_STOPPED -> {
+                ui.sentAt = null
                 ui.runStartedAt?.let { ui.workMs += System.currentTimeMillis() - it }
                 ui.ended = "stopped"
                 ui.stopping = false; ui.runStartedAt = null; ui.browsing = false; ui.current?.streaming = false; ui.current = null
                 ui.items.add(Item.Notice(ui.key("n"), "Stopped. Saturn ended the run and everything it had started.", false))
             }
             "agent_settled" -> {
+                ui.sentAt = null
                 // A routine with nothing new to say goes straight to the archive, without a notification.
                 val quiet = runCatching { io.github.pimobile.runtime.Scheduler.settled(ui) }.getOrDefault(false)
                 if (quiet) setArchived(ui, true, undoable = false)
@@ -1189,7 +1211,7 @@ object UiStore : TaskManager.Listener {
             }
             "tool_execution_start" -> {
                 if (r.optString("toolName").startsWith("browser_")) ui.browsing = true
-                if (ui.artifactSnap == null) ui.artifactSnap = artifactFiles(ui)
+                if (mayWrite(r.optString("toolName"))) { val id = ui.task.id; scanner.execute { if (id !in snaps) snaps[id] = artifactFiles(ui) } }
                 ui.items.add(
                 Item.Tool(ui.key("t"), r.optString("toolCallId"), r.optString("toolName"), r.optJSONObject("args") ?: JSONObject())
                 )
@@ -1203,13 +1225,14 @@ object UiStore : TaskManager.Listener {
                 it.output = resultText(r.optJSONObject("result"))
                 r.optJSONObject("result")?.optJSONObject("details")?.let { d -> it.details = d }
                 it.state = if (r.optBoolean("isError")) ToolState.ERROR else ToolState.DONE
-                ui.artifactSnap?.let { before ->
+                if (mayWrite(it.name)) { val tool = it; val id = ui.task.id; scanner.execute {
+                    val before = snaps[id] ?: return@execute
                     val now = artifactFiles(ui)
                     val fresh = now.filter { (p, t) -> before[p].let { b -> b == null || t > b } }.keys
-                        .map { java.io.File(it) }.sortedBy { f -> f.lastModified() }
-                    ui.artifactSnap = now
-                    if (fresh.isNotEmpty()) { it.madeLive = true; it.made = fresh }
-                }
+                        .map { f -> java.io.File(f) }.sortedBy { f -> f.lastModified() }
+                    snaps[id] = now
+                    if (fresh.isNotEmpty()) mainHandler.post { tool.madeLive = true; tool.made = fresh }
+                } }
             }
             "auto_retry_start" -> ui.items.add(Item.Notice(ui.key("n"),
                 "Retrying (${r.optInt("attempt")}/${r.optInt("maxAttempts")}): ${r.optString("errorMessage")}", false))
@@ -1219,6 +1242,16 @@ object UiStore : TaskManager.Listener {
             "response" -> response(ui, r)
         }
     }
+
+    /**
+     * The artifacts folder (path -> modified time) per running chat, from when its run's first writing step
+     * started; new files are diffed from it. Listed off the main thread, and only around steps that can write.
+     */
+    private val snaps = HashMap<String, Map<String, Long>>()
+    private val scanner = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private fun mayWrite(tool: String) = tool !in setOf("read", "grep", "find", "ls") &&
+        !tool.startsWith("browser_") && tool != "mcp" && !tool.startsWith("mcp__")
 
     /** Files in this chat's artifacts folder (path -> modified time); hidden files and huge trees skipped. */
     private fun artifactFiles(ui: TaskUi): Map<String, Long> = runCatching {

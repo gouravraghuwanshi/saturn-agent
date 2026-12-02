@@ -98,11 +98,6 @@ fun SettingsSheet(onDismiss: () -> Unit) {
             }
 
             Group("Home") {
-                var swipePages by remember { mutableStateOf(UiStore.swipePages) }
-                Toggle(PhIcons.Clock, "Swipe for routines", "Sideways swipes switch pages, not archive", swipePages) {
-                    swipePages = it; UiStore.swipePages = it
-                }
-                Divider()
                 var openNew by remember { mutableStateOf(UiStore.openNewTasks) }
                 Toggle(PhIcons.Send, "Open new tasks", "Go straight into the chat after you send", openNew) {
                     openNew = it; UiStore.openNewTasks = it

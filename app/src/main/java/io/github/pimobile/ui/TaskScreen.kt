@@ -306,13 +306,29 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
     val breathe = breatheV
     // Seconds the light has been drifting. Ticks only while Saturn works (no redraws when idle), and is
     // read only while drawing, so it repaints the glow without recomposing the chat.
+    // The live edge of the chat (bottom of the working card or the reply being written), in root coordinates.
+    // Written while laying out, read only by the frame loop below, so it never recomposes anything.
+    val workAt = remember { floatArrayOf(Float.NaN, Float.NaN) }
+    // Where the lights are now: they ease toward [workAt] frame by frame (root coordinates; NaN = not placed yet).
+    val glowPos = remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Offset.Unspecified) }
+    // 1 while Saturn works; when it stops the lights float up and fade out.
+    val lit by androidx.compose.animation.core.animateFloatAsState(if (alive) 1f else 0f,
+        androidx.compose.animation.core.tween(if (alive) 700 else 1800), label = "lit")
     val drift = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     LaunchedEffect(alive) {
         if (!alive) return@LaunchedEffect
         var last = 0L
         while (true) androidx.compose.runtime.withFrameNanos { now ->
-            if (last != 0L) drift.floatValue += (now - last) / 1e9f
+            val dt = if (last != 0L) (now - last) / 1e9f else 0f
+            drift.floatValue += dt
             last = now
+            if (!workAt[1].isNaN()) {
+                val target = androidx.compose.ui.geometry.Offset(workAt[0], workAt[1])
+                val cur = glowPos.value
+                // Glides there in about a second, so a new step or a scroll moves it softly, never in jumps.
+                glowPos.value = if (cur == androidx.compose.ui.geometry.Offset.Unspecified) target
+                    else cur + (target - cur) * (1f - kotlin.math.exp(-dt * 2.2f))
+            }
         }
     }
     var glowAt by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Unspecified) }
@@ -417,25 +433,32 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                         saturnGlow(glowAt - rootAt + androidx.compose.ui.geometry.Offset(wander * size.width * 0.12f, 0f),
                             glow * (1f - collapse) * (if (Ph.paper) 0.35f else 1f), breathe, red = failedNow,
                             depth = if (alive) 0.4f else 0.25f)
-                    // While Saturn works, two soft warm lights drift along the top edge (stronger once the big glow
-                    // folds away while you read back or type), so you can tell it's busy at a glance.
-                    if (alive && !Ph.paper) {
-                        val strength = 0.35f + 0.65f * collapse
-                        val h = 170.dp.toPx()
-                        fun light(x: Float, down: Float, c: Color, a: Float, w: Float) {
+                    // While Saturn works, two soft warm lights gather around what it's doing right now (the
+                    // working step, or the reply being written) and circle it loosely; they follow it as the chat
+                    // grows or scrolls, and when the work stops they float up and fade.
+                    if (lit > 0.01f && !Ph.paper) {
+                        val strength = (0.5f + 0.5f * collapse) * lit
+                        val top = 90.dp.toPx()
+                        val bottom = size.height - 190.dp.toPx()
+                        val f = glowPos.value
+                        val home = androidx.compose.ui.geometry.Offset(size.width / 2f, -170.dp.toPx() * 0.15f)
+                        val work = if (f == androidx.compose.ui.geometry.Offset.Unspecified) home
+                            else (f - rootAt).let { it.copy(x = it.x.coerceIn(size.width * 0.2f, size.width * 0.8f),
+                                y = it.y.coerceIn(top, bottom.coerceAtLeast(top))) }
+                        // Fading out, the lights rise back toward the top edge.
+                        val at = home + (work - home) * lit
+                        fun light(c: androidx.compose.ui.geometry.Offset, color: Color, a: Float, w: Float) {
                             val r = size.width * w
-                            val at = androidx.compose.ui.geometry.Offset(x, -h * 0.15f + down)
                             drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(
-                                0f to c.copy(alpha = a), 0.5f to c.copy(alpha = a * 0.35f), 1f to Color.Transparent,
-                                center = at, radius = r), r, at)
+                                0f to color.copy(alpha = a), 0.5f to color.copy(alpha = a * 0.35f), 1f to Color.Transparent,
+                                center = c, radius = r), r, c)
                         }
-                        val a = strength * (0.06f + 0.07f * breathe)
-                        // Now and then one light sinks deep into the chat and floats back up (fainter as it goes,
-                        // so it never sits heavily behind the text).
-                        val sink1 = (kotlin.math.sin(d * 0.19f + 0.7f) * kotlin.math.sin(d * 0.071f)).coerceAtLeast(0f)
-                        val sink2 = (kotlin.math.sin(d * 0.23f + 3.1f) * kotlin.math.sin(d * 0.089f + 1.9f)).coerceAtLeast(0f)
-                        light(size.width * (0.5f + 0.38f * wander), sink1 * size.height * 0.9f, Ph.Amber, a * (1f - 0.35f * sink1), 0.62f)
-                        light(size.width * (0.5f + 0.42f * wander2), sink2 * size.height * 0.8f, Color(0xFFE08A3A), a * 0.8f * (1f - 0.35f * sink2), 0.48f)
+                        val a = strength * (0.09f + 0.09f * breathe)
+                        val orbit = 70.dp.toPx()
+                        light(at + androidx.compose.ui.geometry.Offset(kotlin.math.cos(d * 0.55f) * size.width * 0.16f + wander * size.width * 0.06f,
+                            kotlin.math.sin(d * 0.41f) * orbit), Ph.Amber, a, 0.62f)
+                        light(at + androidx.compose.ui.geometry.Offset(kotlin.math.cos(d * 0.43f + 2.6f) * size.width * 0.2f + wander2 * size.width * 0.06f,
+                            kotlin.math.sin(d * 0.33f + 1.2f) * orbit * 1.2f), Color(0xFFE08A3A), a * 0.8f, 0.48f)
                     }
                 }
         ) {
@@ -576,7 +599,9 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                         val prev = blocks.getOrNull(i - 1)
                         val isUser = b is Block.Single && b.item is Item.User
                         val turnStart = !isUser && (prev == null || (prev is Block.Single && prev.item is Item.User))
-                        Column(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null).padding(top = if (isUser && i > 0) 6.dp else 0.dp),
+                        val liveEdge = running && i == blocks.lastIndex && !isUser
+                        Column(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null).padding(top = if (isUser && i > 0) 6.dp else 0.dp)
+                            .then(if (liveEdge) Modifier.onGloballyPositioned { c -> markWork(workAt, c) } else Modifier),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             when (b) {
                                 // Live while it's the last thing, or only a short note is being written after it
@@ -586,7 +611,7 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                             }
                         }
                     }
-                    if (running && blocks.lastOrNull() !is Block.Work) item(key = "working") { Working(t) }
+                    if (running && blocks.lastOrNull() !is Block.Work) item(key = "working") { Box(Modifier.onGloballyPositioned { c -> markWork(workAt, c) }) { Working(t) } }
                 }
                 // Behind the chat as it slides sideways: full height, home on the left, terminal on the right.
                 val shownX = kotlin.math.abs(liftX)
@@ -647,7 +672,7 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
 
                 // ---- composer
                 Column(Modifier.imePadding().navigationBarsPadding().padding(bottom = 4.dp, top = 6.dp)) {
-                    AnimatedVisibility(running, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                    AnimatedVisibility(running && input.text.isNotBlank(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                         Row(Modifier.padding(horizontal = 18.dp).padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Toggle("steer", !followUp) { followUp = false }
@@ -678,6 +703,7 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                             UiStore.chooseInChat(t, thinking = l, forProject = false) } },
                         // Coding chats: plan first (read-only, then a plan to approve).
                         leading = { if (UiStore.modeOf(t) == UiStore.Mode.CODING) PlanChip(t.planMode) { UiStore.setPlan(t, !t.planMode) } },
+                        compactTools = running || t.editingLast,
                         value = input, onValue = { input = it },
                         placeholder = "Ask Saturn · task #${t.task.number}…",
                         commands = commands,
@@ -888,7 +914,10 @@ private fun WorkBlock(b: Block.Work, live: Boolean, startedAt: Long?) {
     var choice by rememberSaveable(b.key) { mutableStateOf<Boolean?>(null) }
     val open = choice ?: active
     val shape = RoundedCornerShape(18.dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(Ph.Surface)
+    // While it works the card lets a little of the light behind it through, so the glow gathers in it.
+    val see by androidx.compose.animation.core.animateFloatAsState(if (active && !Ph.paper) 0.8f else 1f,
+        androidx.compose.animation.core.tween(900), label = "see")
+    Column(Modifier.fillMaxWidth().clip(shape).background(Ph.Surface.copy(alpha = Ph.Surface.alpha * see))
         .border(1.dp, if (active) Ph.AmberLine else Ph.Line, shape)
         .clickable(onClickLabel = if (open) "Hide steps" else "Show steps") { choice = !open }
         .padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -1035,7 +1064,7 @@ private fun StepRow(tool: Item.Tool, compact: Boolean = false) {
             Text(io.github.pimobile.ui.components.toolTarget(tool.name, tool.args), style = Ph.mono.copy(color = Ph.Muted),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
-        AnimatedVisibility(open) { Box(Modifier.padding(bottom = 6.dp)) { ToolPanel(listOf(tool)) } }
+        AnimatedVisibility(open) { Box(Modifier.padding(bottom = 6.dp)) { SelectionContainer { ToolPanel(listOf(tool)) } } }
     }
 }
 
@@ -1046,8 +1075,8 @@ private fun ThinkRow(key: String, thinking: String) {
         Text("┊ " + if (open) "thinking" else thinking.lines().lastOrNull { it.isNotBlank() }.orEmpty().trim(),
             style = Ph.mono.copy(color = Ph.Muted.copy(alpha = 0.8f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
         AnimatedVisibility(open) {
-            Text(thinking.trim(), style = Ph.body.copy(color = Ph.Muted, fontSize = 13.sp, lineHeight = 20.sp),
-                modifier = Modifier.padding(top = 4.dp, start = 12.dp))
+            SelectionContainer { Text(thinking.trim(), style = Ph.body.copy(color = Ph.Muted, fontSize = 13.sp, lineHeight = 20.sp),
+                modifier = Modifier.padding(top = 4.dp, start = 12.dp)) }
         }
     }
 }
@@ -1106,6 +1135,14 @@ private fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
         modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) Ph.AmberWash else Color.Transparent)
             .border(1.dp, if (on) Ph.AmberLine else Ph.Line, RoundedCornerShape(8.dp))
             .clickable { onClick() }.padding(horizontal = 10.dp, vertical = 6.dp))
+}
+
+/** Where the lights should gather: the middle of [c], or near the bottom of a tall one (where new steps and words appear), in root coordinates. */
+private fun markWork(workAt: FloatArray, c: androidx.compose.ui.layout.LayoutCoordinates) {
+    val r = c.boundsInRoot()
+    if (r.height <= 0f) return
+    workAt[0] = r.center.x
+    workAt[1] = r.bottom - kotlin.math.min(r.height / 2f, 260f)  // its middle, or ~100 dp up from a tall one's bottom
 }
 
 @Composable
@@ -1208,8 +1245,8 @@ private fun UserMessage(t: TaskUi, item: Item.User) {
             Text("›", style = Ph.mono.copy(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold, color = Ph.Amber),
                 modifier = Modifier.alignByBaseline())
             Column(Modifier.weight(1f).alignByBaseline(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (text.isNotEmpty()) Text(text, style = Ph.body.copy(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
-                    color = if (Ph.paper) Ph.Text else Color(0xFFF3E6D0)))
+                if (text.isNotEmpty()) SelectionContainer { Text(text, style = Ph.body.copy(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
+                    color = if (Ph.paper) Ph.Text else Color(0xFFF3E6D0))) }
                 if (images.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { images.forEach { Thumb(it, 92) } }
                 files.forEach { path ->
                     FileChip(java.io.File(path).name, onClick = {

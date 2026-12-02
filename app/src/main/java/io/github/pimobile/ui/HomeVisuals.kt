@@ -157,24 +157,13 @@ fun OrbitHero(active: List<TaskUi>, total: Int, onOpen: (TaskUi) -> Unit, onPlan
                 active.isEmpty() -> "All quiet · $total ${if (total == 1) "task" else "tasks"}"
                 else -> listOfNotNull(working.takeIf { it > 0 }?.let { "$it working" }, waiting.takeIf { it > 0 }?.let { "$it ${if (it == 1) "needs" else "need"} you" }).joinToString(" · ")
             }
-        val hints = listOf("tap Saturn for more", if (page == 0) "swipe Saturn for routines" else "swipe Saturn for tasks")
+        val hints = listOf("tap Saturn for more", if (page == 0) "swipe sideways for Daily / Code" else "tap the clock for tasks")
         androidx.compose.animation.AnimatedContent(if (nudge == 0) status else hints[nudge - 1], label = "status",
             transitionSpec = { fadeIn(tween(500)) togetherWith fadeOut(tween(400)) }) { s ->
             Text(s, style = Ph.mono.copy(color = if (s in hints) Ph.Amber else if (waiting > 0 && pageStatus == null) Ph.Text else Ph.TextSoft),
                 modifier = Modifier.padding(top = 2.dp))
         }
-        // Two pages, tasks and routines: the dots say which, and switch on tap.
-        Row(Modifier.padding(top = 8.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            (0..1).forEach { i ->
-                val w by androidx.compose.animation.core.animateDpAsState(if (i == page) 18.dp else 6.dp,
-                    androidx.compose.animation.core.spring(dampingRatio = 0.7f, stiffness = 500f), label = "dot")
-                Box(Modifier.size(width = 30.dp, height = 22.dp).clip(RoundedCornerShape(11.dp))
-                    .clickable(onClickLabel = if (i == 0) "Show tasks" else "Show routines") { if (i != page) onPage(i) },
-                    contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(width = w, height = 6.dp).clip(RoundedCornerShape(3.dp)).background(if (i == page) Ph.Amber else Ph.LineStrong))
-                }
-            }
-        }
+        androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
     }
 }
 

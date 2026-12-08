@@ -296,7 +296,8 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
         androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 320f), label = "collapse")
     val failedNow = t.status == Status.FAILED || (t.lastError != null && !running)
     val glow by androidx.compose.animation.core.animateFloatAsState(when {
-        running -> 1f; t.status == Status.NEEDS_INPUT -> 0.85f; failedNow -> 0.5f; else -> 0.28f
+        // Bright from the moment you send (waiting on the model counts as working), not only once the run starts.
+        running || t.sentAt != null || t.status == Status.STARTING -> 1f; t.status == Status.NEEDS_INPUT -> 0.85f; failedNow -> 0.5f; else -> 0.28f
     }, androidx.compose.animation.core.tween(1400), label = "glow")
     val breatheAnim = androidx.compose.animation.core.rememberInfiniteTransition(label = "breathe")
     val breatheV by breatheAnim.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(
@@ -476,7 +477,7 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                 io.github.pimobile.ui.components.BrokenPackageBanner(Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                 if (tab == "browser") {
                     BrowserPane(t, onClose = {
-                        holdBrowser = false; tab = "chat"; io.github.pimobile.browser.BrowserManager.close(t.task.id)
+                        holdBrowser = false; tab = "chat"; io.github.pimobile.browser.BrowserManager.closeByUser(t.task.id)
                     }) { holdBrowser = true; if (running) UiStore.stop(t) }
                     return@Column
                 }
@@ -611,7 +612,8 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                                 // Live while it's the last thing, or only a short note is being written after it
                                 // (the real answer folds it; a "Now let me…" between steps shouldn't).
                                 is Block.Work -> {
-                                    WorkBlock(b, live = running && i == blocks.lastIndex, startedAt = t.runStartedAt)
+                                    WorkBlock(b, live = running && i == blocks.lastIndex, startedAt = t.runStartedAt,
+                                        drafting = if (running && i == blocks.lastIndex) t.drafting?.let { (n, a) -> drafting(n, a, t.draftChars) } else null)
                                     MadeFiles(b.items.filterIsInstance<Item.Tool>())
                                 }
                                 is Block.Single -> Row1(t, b.item, b.hideThinking, latest = b.item === t.items.lastOrNull()) { sheet = it }
@@ -913,7 +915,7 @@ private fun SaturnLabel() {
  * Done: "Worked · 59 steps", the dots, a summary. Tap for one line per step.
  */
 @Composable
-private fun WorkBlock(b: Block.Work, live: Boolean, startedAt: Long?) {
+private fun WorkBlock(b: Block.Work, live: Boolean, startedAt: Long?, drafting: String? = null) {
     val tools = b.items.filterIsInstance<Item.Tool>()
     val failed = tools.count { it.state == io.github.pimobile.ui.state.ToolState.ERROR }
     val active = live || tools.any { it.state == io.github.pimobile.ui.state.ToolState.RUNNING }
@@ -962,6 +964,7 @@ private fun WorkBlock(b: Block.Work, live: Boolean, startedAt: Long?) {
                 // Running: the current step's line, rolling up as each new one lands.
                 val lastItem = b.items.lastOrNull()
                 val current = when {
+                    drafting != null -> "draft" to drafting
                     lastItem is Item.Tool -> lastItem.key to "${io.github.pimobile.ui.components.toolName(lastItem.name, lastItem.args)}  ${io.github.pimobile.ui.components.toolTarget(lastItem.name, lastItem.args)}"
                     else -> (lastItem?.key ?: "idle") to "thinking…"
                 }
@@ -996,6 +999,12 @@ private fun WorkBlock(b: Block.Work, live: Boolean, startedAt: Long?) {
                     }
                 }
                 b.finalThinking?.let { ThinkRow(it.key + "-f", it.thinking) }
+                // The step the model is still writing out (a big file write streams for a while before it runs).
+                if (drafting != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 4.dp)) {
+                    PulseDot(Ph.Amber, 6)
+                    Text(drafting, style = Ph.mono.copy(fontSize = 12.sp, color = Ph.TextSoft), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -1159,12 +1168,23 @@ private fun markWork(workAt: FloatArray, c: androidx.compose.ui.layout.LayoutCoo
     workAt[1] = r.bottom - kotlin.math.min(r.height / 2f, 260f)  // its middle, or ~100 dp up from a tall one's bottom
 }
 
+/** "writing page.html · 12k": a tool call the model is still writing, before it runs. */
+private fun drafting(name: String, args: org.json.JSONObject, chars: Int): String {
+    val verb = when (name) { "write" -> "writing"; "edit" -> "editing"; "bash" -> "preparing a command"; else -> "preparing " + io.github.pimobile.ui.components.toolName(name, args) }
+    val target = if (name == "bash") "" else args.optString("path").substringAfterLast('/').ifBlank { if (name == "write" || name == "edit") "" else io.github.pimobile.ui.components.toolTarget(name, args) }
+    val size = if (chars >= 2000) " · ${chars / 1000}k" else ""
+    return listOf(verb, target).filter { it.isNotBlank() }.joinToString(" ") + size
+}
+
 @Composable
 private fun Working(t: TaskUi) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PulseDot(Ph.Amber, 7)
         Text(when { t.stopping -> "stopping…"; t.status == Status.STARTING && !io.github.pimobile.runtime.TaskManager.isLive(t.task) -> "starting Saturn"
-            t.status == Status.STARTING || (t.runStartedAt == null && t.sentAt != null) -> "waiting for the model…"; else -> "working · ${elapsed(t.runStartedAt)}" }, style = Ph.mono.copy(color = Ph.Muted))
+            t.status == Status.STARTING || (t.runStartedAt == null && t.sentAt != null) -> "waiting for the model…"
+            t.drafting != null -> t.drafting!!.let { (name, args) -> drafting(name, args, t.draftChars) }
+            else -> "working · ${elapsed(t.runStartedAt)}" }, style = Ph.mono.copy(color = Ph.Muted), maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         BlinkCursor()
     }
 }
@@ -1404,6 +1424,8 @@ private fun classifyError(raw: String): ErrorKind {
     val e = raw.lowercase()
     fun has(vararg k: String) = k.any { it in e }
     return when {
+        e.startsWith("reply cut off") -> ErrorKind("Reply cut off", "The model hit its output limit before it finished (common with free " +
+            "models and big files). Continue asks it to carry on in smaller parts; a model with a bigger output limit also helps.", listOf("retry", "model"))
         e.startsWith("extension error") -> ErrorKind("An extension failed", "One of pi's extensions hit an error. The task itself may be fine.", listOf("retry"))
         has("429", "rate limit", "rate_limit", "too many requests", "ratelimit") ->
             ErrorKind("Rate limited", "The AI is getting too many requests right now. Wait a moment, or switch to another model.", listOf("retry", "model"))
@@ -1416,7 +1438,8 @@ private fun classifyError(raw: String): ErrorKind {
         has("model not found", "no endpoints", "not a valid model", "model_not_found", "does not exist", "404", "unsupported model") ->
             ErrorKind("Model unavailable", "That model isn't available right now. Pick another one.", listOf("model", "retry"))
         has("timeout", "timed out", "econn", "network", "fetch failed", "socket", "enotfound", "eai_again", "offline") ->
-            ErrorKind("Connection dropped", "Saturn couldn't reach the AI. Check your internet and try again.", listOf("retry"))
+            ErrorKind("Connection dropped", "Saturn couldn't reach the AI. Check your internet and continue. If it happens with the screen off, " +
+                "set Saturn's battery to Unrestricted (Settings → Permissions).", listOf("retry"))
         has("capacity", "resource_exhausted", "model_capacity") ->
             ErrorKind("Model is busy", "The provider has no room for this model right now. Saturn retries by itself; you can also switch models.", listOf("retry", "model"))
         has("500", "502", "503", "529", "overloaded", "server error", "internal error", "bad gateway", "unavailable") ->
@@ -1449,7 +1472,7 @@ private fun ErrorCard(t: TaskUi, raw: String, actionable: Boolean, onSheet: (Str
         if (actionable) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 2.dp)) {
             k.actions.forEachIndexed { i, a ->
                 val (label, icon) = when (a) {
-                    "retry" -> "Retry" to PhIcons.Retry
+                    "retry" -> (if (UiStore.canContinue(t)) "Continue" else "Retry") to PhIcons.Retry
                     "model" -> "Switch model" to PhIcons.Cube
                     "login" -> "Log in" to PhIcons.Key
                     else -> "Compact" to PhIcons.Compact
@@ -1459,7 +1482,7 @@ private fun ErrorCard(t: TaskUi, raw: String, actionable: Boolean, onSheet: (Str
                     .border(1.dp, if (primary) Ph.AmberLine else Ph.LineStrong, RoundedCornerShape(10.dp))
                     .clickable {
                         when (a) {
-                            "retry" -> UiStore.retry(t)
+                            "retry" -> UiStore.resume(t)
                             "model" -> onSheet("model")
                             "login" -> onSheet("login")
                             else -> UiStore.rpc(t, "compact")

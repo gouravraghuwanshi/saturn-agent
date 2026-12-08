@@ -208,6 +208,16 @@ private fun ArtifactCard(f: File, project: String?, onClick: () -> Unit) {
                     }
                 }
                 bmp?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+            } else if (ext == "html" || ext == "htm" || ext == "pdf") {
+                // A picture of the page (drawn once, then kept); the file's text or kind until it's ready.
+                val root = androidx.compose.ui.platform.LocalView.current.rootView as? android.view.ViewGroup
+                val thumb by produceState<android.graphics.Bitmap?>(null, f.path, f.lastModified()) {
+                    value = withContext(Dispatchers.IO) { if (ext == "pdf") Thumbs.pdf(f) else Thumbs.saved(f) }
+                    if (value == null && ext != "pdf" && root != null) Thumbs.html(root, f) { value = it }
+                }
+                thumb?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize()) }
+                    ?: Text(ext.uppercase(), style = Ph.mono.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = kindColor(f)))
             } else if (f.isDirectory) PhIcon(PhIcons.Folder, Ph.TextSoft, 34.dp)
             else if (ext in TEXT && ext != "svg") {
                 val head by produceState("", f.path, f.lastModified()) {

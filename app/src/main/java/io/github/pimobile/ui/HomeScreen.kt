@@ -315,7 +315,7 @@ fun HomeScreen(
         Builtin("resume", "Reopen an earlier session as a task") { sheet = "resume" },
         Builtin("project", "Choose the project folder", tag = "app") { sheet = "project" },
         Builtin("settings", "App settings", tag = "app") { sheet = "settings" },
-        Builtin("reload", "Reload extensions & skills in idle tasks") { io.github.pimobile.runtime.TaskManager.restartIdle(); io.github.pimobile.ui.state.Control.restart(); UiStore.commands = emptyList() },
+        Builtin("reload", "Reload extensions & skills in idle tasks") { io.github.pimobile.runtime.TaskManager.restartIdle(); io.github.pimobile.ui.state.Control.restart(); UiStore.clearCommands() },
         Builtin("changelog", "What's new in pi") { sheet = "changelog" },
     )
     val commands = paletteOf(builtins)
@@ -330,11 +330,13 @@ fun HomeScreen(
         androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(14000, easing = androidx.compose.animation.core.LinearEasing)), label = "selDrift")
     // Saturn's warm light, behind everything: follows Saturn as it scrolls and fades as it tucks away.
     var heroCenter by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
+    val anyWorking = UiStore.tasks.any { it.status in ACTIVE }
     val breathe by androidx.compose.animation.core.rememberInfiniteTransition(label = "glow").animateFloat(0f, 1f,
         androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(4_000), androidx.compose.animation.core.RepeatMode.Reverse), label = "breathe")
     Box(Modifier.fillMaxSize().background(Ph.Ground).dropInto(null).drawBehind {
         val c = heroCenter
-        if (c != null && showList) saturnGlow(c, 1f - collapse, breathe)
+        // Breathes visibly: deeper while any chat is working, a slow calm swell when all is quiet.
+        if (c != null && showList) saturnGlow(c, 1f - collapse, breathe, depth = if (anyWorking) 0.5f else 0.3f)
         // Selecting: two soft lights drift around the totals panel, reaching up under the top bar, and swell with each
         // chat you pick (warmer the more the chats cost).
         if (selecting && c != null && !Ph.paper) {
@@ -385,7 +387,7 @@ fun HomeScreen(
                 // The big Saturn below tucks away as you scroll; this small one takes its place.
                 Box(Modifier.size(width = (34 * collapse).dp, height = 34.dp).graphicsLayer { alpha = collapse; scaleX = 0.6f + 0.4f * collapse; scaleY = scaleX }
                     .clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Saturn menu") { sheet = "saturn" }, contentAlignment = Alignment.Center) {
-                    SaturnMark(Modifier.size(28.dp))
+                    SaturnMark(Modifier.size(28.dp), glow = if (anyWorking) 0.35f + 0.65f * breathe else 0f)
                 }
                 Column(Modifier.weight(1f).clickable { sheet = if (UiStore.projectChoice(projectDir).model != null) "projectModel" else "model" }) {
                     // The wordmark in the app's own mono face, tracked out, with a faint phosphor glow (none on paper).
@@ -558,7 +560,7 @@ fun HomeScreen(
             Composer(
                 value = input, onValue = { input = it },
                 attachments = attachments.toList(), attach = pick, onRemoveAttachment = { attachments.remove(it) },
-                focus = homeFocus, acceptVoiceRequest = true,
+                focus = homeFocus, acceptVoiceRequest = true, onFocused = { UiStore.homeFocused(File(project)) },
                 // A project with its own level shows and changes that; otherwise it's the app-wide default.
                 thinking = UiStore.projectChoice(projectDir).thinking.let { own ->
                     ThinkingControl(own ?: UiStore.thinkingDefault, THINKING_LEVELS) {

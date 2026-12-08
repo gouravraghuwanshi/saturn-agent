@@ -54,6 +54,12 @@ class TaskUi(val task: TaskManager.Task) {
     var status by mutableStateOf(task.status)
     /** When a message went out to an idle chat, until its run starts: the chat shows it's waiting on the model right away. */
     var sentAt by mutableStateOf<Long?>(null)
+    /**
+     * A tool call the model is still writing out (name, args so far): a big file write streams for a while
+     * before the tool runs, so the chat shows "write page.html · 12k" instead of nothing.
+     */
+    var drafting by mutableStateOf<Pair<String, JSONObject>?>(null)
+    var draftChars by mutableStateOf(0)
     var title by mutableStateOf(task.title)
     var archived by mutableStateOf(task.archived)
     /** Swiped to delete; gone from the list while its undo is offered. */
@@ -119,7 +125,41 @@ object UiStore : TaskManager.Listener {
     private val byId = mutableStateMapOf<String, TaskUi>()
 
     var model by mutableStateOf<String?>(null)
-    var commands by mutableStateOf<List<Command>>(emptyList())
+    /**
+     * pi's / commands (skills, prompts, extension commands) per mode, since each mode loads different skills.
+     * Kept between launches so Home's / menu is full before any chat's pi has started; refreshed once per launch.
+     */
+    private val commandsByMode = mutableStateMapOf<Mode, List<Command>>()
+    private val commandsFresh = mutableSetOf<Mode>()
+    val commands: List<Command> get() = commandsByMode[mode] ?: emptyList()
+    fun clearCommands() { commandsFresh.clear() }
+    private fun gotCommands(m: Mode, data: JSONObject?) {
+        val a = data?.optJSONArray("commands") ?: return
+        val list = (0 until a.length()).map { a.getJSONObject(it) }
+            .filterNot { it.optString("name").startsWith("pimobile-") } // the app's own bridge commands
+            .map { Command(it.optString("name"), it.optString("description"), it.optString("source")) }
+        commandsByMode[m] = list; commandsFresh.add(m)
+        val json = org.json.JSONArray(list.map { JSONObject().put("n", it.name).put("d", it.description).put("s", it.source) })
+        prefs.edit().putString("commands:" + m.name, json.toString()).apply()
+    }
+    private fun loadCommands() = Mode.values().forEach { m ->
+        val a = runCatching { org.json.JSONArray(prefs.getString("commands:" + m.name, null) ?: return@forEach) }.getOrNull() ?: return@forEach
+        commandsByMode[m] = (0 until a.length()).map { a.getJSONObject(it) }.map { Command(it.optString("n"), it.optString("d"), it.optString("s")) }
+    }
+
+    /** What a spare pi for a new chat in [cwd] is set up as: the same key when sending means it can be used. */
+    private fun spareKey(cwd: File): String =
+        "${mode.name}|${homePlan && mode == Mode.CODING}|$model|$thinkingDefault|${prefs.getString(projectKey(cwd), "")}"
+
+    /** Home's message box got focus: start pi for the chat you're about to make. */
+    fun homeFocused(cwd: File) {
+        val plan = homePlan && mode == Mode.CODING; val m = mode
+        // Set up like [newTask] does: its own mode when the project is in the other one, plan mode if it's on.
+        TaskManager.prepareSpare(cwd, spareKey(cwd)) { t ->
+            if (projectMode(cwd) != m) prefs.edit().putString(chatModeKey(t.id), m.name).apply()
+            if (plan) planStart.add(t.id)
+        }
+    }
     var models by mutableStateOf<List<Pair<String, String>>>(emptyList())
     var hasCredentials by mutableStateOf(false)
 
@@ -166,6 +206,8 @@ object UiStore : TaskManager.Listener {
         TaskManager.tasks.forEach { ui(it) }
         TaskManager.addListener(this)
         TaskManager.startupCommands = { startupCommands(it) }
+        loadCommands()
+        TaskManager.onSpareCommands = { key, data -> runCatching { Mode.valueOf(key.substringBefore('|')) }.getOrNull()?.let { gotCommands(it, data) } }
         healAfterUpdate()
         TaskManager.startupArgs = { t ->
             val coding = modeOfTask(t) == Mode.CODING
@@ -253,6 +295,7 @@ object UiStore : TaskManager.Listener {
                     if (ui.savedReply == null) ui.savedReply = sum.lastReply
                     if (ui.stepsDone == null) ui.stepsDone = sum.steps
                     if (ui.lastRunAt == null) ui.lastRunAt = sum.at
+                    if (task.activeAt == 0L && sum.at > 0) { TaskManager.learnActive(task, sum.at); sortTasks() }
                     if (ui.workMs == 0L) ui.workMs = sum.workMs
                     if (ui.ended == null) ui.ended = sum.ended
                     if (ui.savedOutcome == null) ui.savedOutcome = Outcome.of(sum.calls)
@@ -265,7 +308,9 @@ object UiStore : TaskManager.Listener {
     fun find(id: String) = byId[id]
 
     private fun sortTasks() {
-        val sorted = tasks.sortedByDescending { it.task.number }
+        // Most recently used first (what you last sent something to), like a messaging app.
+        val sorted = tasks.sortedWith(compareByDescending<TaskUi> { it.task.activeAt }.thenByDescending { it.task.number })
+        if (sorted == tasks.toList()) return
         tasks.clear(); tasks.addAll(sorted)
     }
 
@@ -278,9 +323,10 @@ object UiStore : TaskManager.Listener {
 
     fun newTask(text: String, cwd: File, images: List<Attachment> = emptyList()): TaskUi {
         val plan = homePlan && mode == Mode.CODING
+        val key = spareKey(cwd)
         homePlan = false
         // A chat started in a mode its project isn't in belongs to that mode on its own.
-        val t = TaskManager.createTask(withImages(text, images), cwd, imagesJson(images)) { task ->
+        val t = TaskManager.createTask(withImages(text, images), cwd, imagesJson(images), key) { task ->
             if (projectMode(cwd) != mode) prefs.edit().putString(chatModeKey(task.id), mode.name).apply()
             if (plan) planStart.add(task.id)
         }
@@ -293,6 +339,8 @@ object UiStore : TaskManager.Listener {
     fun send(ui: TaskUi, text: String, followUp: Boolean = false, images: List<Attachment> = emptyList()) {
         val message = withImages(text, images)
         addUser(ui, message)
+        TaskManager.touch(ui.task); sortTasks()
+        BrowserManager.closedByUser -= ui.task.id // you spoke since closing it: Saturn may open a page again
         if (ui.status != Status.RUNNING && ui.status != Status.NEEDS_INPUT) ui.sentAt = System.currentTimeMillis()
         if (ui.status == Status.RUNNING) {
             TaskManager.command(ui.task, JSONObject().put("type", "prompt").put("message", message)
@@ -300,6 +348,30 @@ object UiStore : TaskManager.Listener {
                 .apply { imagesJson(images)?.let { put("images", it) } })
         } else TaskManager.send(ui.task, message, imagesJson(images))
     }
+
+    /** Saturn already did work for your last message (tool steps or a partial reply) before it stopped. */
+    fun madeProgress(ui: TaskUi): Boolean {
+        val after = ui.items.drop(ui.items.indexOfLast { it is Item.User } + 1)
+        return after.any { it is Item.Tool || (it is Item.Assistant && it.text.isNotBlank()) }
+    }
+
+    /**
+     * The error card's main button. If the run got somewhere before failing (a dropped connection, an overloaded
+     * provider), a short nudge picks up from there and keeps everything done so far; re-running your message
+     * from the start would redo (and pay for) all of it. Nothing done yet: a normal retry.
+     */
+    fun resume(ui: TaskUi) {
+        if (ui.status == Status.RUNNING || ui.status == Status.STARTING || ui.status == Status.NEEDS_INPUT) return
+        when {
+            ui.lastError == CUT_OFF -> send(ui, "Your last reply was cut off at the model's output limit. Continue; write big files " +
+                "in smaller parts (create the file with the first part, then add the rest in further steps).")
+            madeProgress(ui) -> send(ui, "Continue from where you stopped (the last request failed).")
+            else -> retry(ui)
+        }
+    }
+    /** The error text for a reply cut off at the model's output limit (stopReason "length"). */
+    const val CUT_OFF = "Reply cut off: the model hit its output limit (stopReason: length)."
+    fun canContinue(ui: TaskUi) = ui.lastError == CUT_OFF || madeProgress(ui)
 
     /**
      * Retry: answer my last message again, in place. Steps: find its entry
@@ -1145,7 +1217,7 @@ object UiStore : TaskManager.Listener {
         when (r.optString("type")) {
             TaskManager.SESSION_STARTED -> {
                 TaskManager.command(ui.task, JSONObject().put("type", "get_state"))
-                if (commands.isEmpty()) TaskManager.command(ui.task, JSONObject().put("type", "get_commands"))
+                if (modeOf(ui) !in commandsFresh) TaskManager.command(ui.task, JSONObject().put("type", "get_commands"))
                 if (ui.historyStale || (ui.task.restored && !ui.historyLoaded && ui.items.isEmpty())) {
                     ui.historyLoaded = true; ui.historyStale = false
                     TaskManager.command(ui.task, JSONObject().put("type", "get_messages"))
@@ -1160,7 +1232,7 @@ object UiStore : TaskManager.Listener {
                 ui.items.add(Item.Notice(ui.key("n"), "Stopped. Saturn ended the run and everything it had started.", false))
             }
             "agent_settled" -> {
-                ui.sentAt = null
+                ui.sentAt = null; ui.drafting = null
                 // A routine with nothing new to say goes straight to the archive, without a notification.
                 val quiet = runCatching { io.github.pimobile.runtime.Scheduler.settled(ui) }.getOrDefault(false)
                 if (quiet) setArchived(ui, true, undoable = false)
@@ -1184,12 +1256,21 @@ object UiStore : TaskManager.Listener {
             "message_update" -> {
                 val ev = r.optJSONObject("assistantMessageEvent") ?: return
                 val cur = ui.current ?: Item.Assistant(ui.key("a")).also { ui.current = it; ui.items.add(it) }
-                when (ev.optString("type")) {
+                when (val type = ev.optString("type")) {
                     "text_delta" -> cur.text += ev.optString("delta")
                     "thinking_delta" -> cur.thinking += ev.optString("delta")
+                    "toolcall_start", "toolcall_delta" -> {
+                        val c = ev.optJSONObject("partial")?.optJSONArray("content")?.optJSONObject(ev.optInt("contentIndex"))
+                        if (type == "toolcall_start") ui.draftChars = 0
+                        ui.draftChars += ev.optString("delta").length
+                        val name = c?.optString("name").orEmpty()
+                        if (name.isNotEmpty()) ui.drafting = name to (c?.optJSONObject("arguments") ?: JSONObject())
+                    }
+                    "toolcall_end" -> ui.drafting = null
                 }
             }
             "message_end" -> {
+                ui.drafting = null
                 val m = r.optJSONObject("message") ?: return
                 if (m.optString("role") != "assistant") return
                 ui.current?.let { cur ->
@@ -1207,6 +1288,11 @@ object UiStore : TaskManager.Listener {
                 m.optString("errorMessage").takeIf { it.isNotEmpty() }?.let {
                     ui.lastError = it
                     ui.items.add(Item.Notice(ui.key("n"), it, error = true))
+                }
+                // Cut off at the model's output limit: without this the run just ends, looking "done" with nothing made.
+                if (m.optString("stopReason") == "length" && m.optString("errorMessage").isEmpty()) {
+                    ui.lastError = CUT_OFF
+                    ui.items.add(Item.Notice(ui.key("n"), CUT_OFF, error = true))
                 }
             }
             "tool_execution_start" -> {
@@ -1291,7 +1377,7 @@ object UiStore : TaskManager.Listener {
                 TaskManager.command(ui.task, JSONObject().put("type", "get_messages"))
             }
             "plan" -> ui.planMode = e.optBoolean("on")
-            "reloaded" -> { commands = emptyList(); TaskManager.command(ui.task, JSONObject().put("type", "get_commands")) }
+            "reloaded" -> { commandsFresh.remove(modeOf(ui)); TaskManager.command(ui.task, JSONObject().put("type", "get_commands")) }
             "error" -> { retryStep.remove(ui.task.id); ui.items.add(Item.Notice(ui.key("n"), "${e.optString("scope")}: ${e.optString("message")}", true)) }
         }
     }
@@ -1376,11 +1462,7 @@ object UiStore : TaskManager.Listener {
                 TaskManager.command(ui.task, JSONObject().put("type", "get_messages"))
             }
             "set_thinking_level" -> if (!r.optString("id").startsWith("align")) TaskManager.command(ui.task, JSONObject().put("type", "get_state"))
-            "get_commands" -> data?.optJSONArray("commands")?.let { a ->
-                commands = (0 until a.length()).map { a.getJSONObject(it) }
-                    .filterNot { it.optString("name").startsWith("pimobile-") } // the app's own bridge commands
-                    .map { Command(it.optString("name"), it.optString("description"), it.optString("source")) }
-            }
+            "get_commands" -> gotCommands(modeOf(ui), data)
             "get_available_models" -> data?.optJSONArray("models")?.let { a ->
                 models = (0 until a.length()).map { a.getJSONObject(it) }.map { it.optString("provider") to it.optString("id") }
             }

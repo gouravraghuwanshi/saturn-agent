@@ -83,8 +83,9 @@ like pi-mcp-adapter use the same list.
 
 ## Settings (gear icon)
 Groups: Home, Appearance (Pure black, Haptics), Connections (Accounts & API keys, Default model, GitHub,
-Connectors, Your computers for ssh), Phone (Phone features, Files on this phone, Do Not Disturb access, Modify
-system settings, Install apps, Voice), Your data (Memory / "Remember things about me", Usage, Backup &
+Connectors, Your computers for ssh), Phone (Phone features, Permissions: camera, mic, location, contacts,
+notifications, Local network (Android 17+: other devices on the Wi-Fi, adb), Files on this phone, Do Not Disturb
+access, Modify system settings, Install apps, Battery: Unrestricted (long jobs with the screen off); Voice), Your data (Memory / "Remember things about me", Usage, Backup &
 restore, Privacy), Advanced (Run scripts directly), About (About Saturn, Check for updates).
 - **Memory**: Saturn can remember facts about you across chats; view or clear them in Settings → Memory.
 - **Backup & restore**: save or restore chats and settings.

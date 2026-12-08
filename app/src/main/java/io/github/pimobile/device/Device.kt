@@ -75,7 +75,7 @@ object Device {
         "termux-wifi-connectioninfo", "termux-telephony-call", "termux-sms-send",
         "termux-share", "termux-open", "termux-setup-storage", "termux-wallpaper", "termux-brightness",
         "termux-media-scan", "termux-download", "termux-media-player", "saturn-apps", "saturn-open-app", "saturn-install",
-        "termux-contact-list",
+        "termux-contact-list", "saturn-allow-network",
     )
 
     /**
@@ -116,6 +116,7 @@ object Device {
                 else share(path(t.removePrefix("file://")), a.opt("content-type"), if (a.flag("send")) "send" else "view")
             } ?: throw Fail("usage: termux-open <file|url> [--send] [--content-type type]")
             "termux-setup-storage" -> Extras.setupStorage()
+            "saturn-allow-network" -> allowNetwork()
             "termux-wallpaper" -> Extras.wallpaper(a.opt("f")?.let(::path) ?: throw Fail("usage: termux-wallpaper -f <image> [-l]"), a.flag("l"))
             "termux-brightness" -> Extras.brightness(a.positional.firstOrNull() ?: throw Fail("usage: termux-brightness <0-255|auto>"))
             "termux-media-scan" -> Extras.mediaScan(a.positional.map(::path).ifEmpty { throw Fail("usage: termux-media-scan <file>...") })
@@ -247,6 +248,17 @@ object Device {
         if (text.isBlank()) throw Fail("usage: termux-tts-speak <text>")
         Voice.speakBlocking(text, rate)
         return ""
+    }
+
+    /** Android 17+ keeps apps off the local network (other devices on the Wi-Fi) until the user allows it. */
+    const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+    fun localNetworkAllowed() = Build.VERSION.SDK_INT < 37 || granted(LOCAL_NETWORK)
+
+    private fun allowNetwork(): String {
+        if (localNetworkAllowed()) return "Local network access is allowed."
+        if (!Permissions.ensure(LOCAL_NETWORK, "devices on your local network"))
+            throw Fail("The user didn't allow local network access. Tell them: Settings → Permissions → Local network in Saturn.")
+        return "Local network access is allowed now. Try again."
     }
 
     private const val CHANNEL = "saturn-agent"

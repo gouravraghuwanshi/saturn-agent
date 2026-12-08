@@ -114,6 +114,13 @@ object BrowserManager {
         pages.remove(taskId)?.view?.let { (it.parent as? ViewGroup)?.removeView(it); it.destroy() }
     }
 
+    /**
+     * Chats whose browser you closed: Saturn's browser tools get "the user closed the browser" instead of quietly
+     * opening a new page (which looked like Saturn retrying). Your next message lets it open one again.
+     */
+    val closedByUser: MutableSet<String> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+    fun closeByUser(taskId: String) { closedByUser += taskId; close(taskId) }
+
     private fun <T> onMain(block: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) return block()
         var result: Result<T>? = null

@@ -75,7 +75,7 @@ enum class Kind(val label: String, val sub: String) {
 }
 
 /** The Routines page of home (swipe Saturn): its rows go into home's list, under Saturn. */
-fun LazyListScope.routinesPage(onNew: (Scheduler.Job?) -> Unit, onOpenTask: (String) -> Unit) {
+fun LazyListScope.routinesPage(onNew: (Scheduler.Job?) -> Unit, onOpenTask: (String) -> Unit, onChat: (Scheduler.Job) -> Unit) {
     val jobs = Scheduler.jobs
     item(key = "r-head") {
         Row(Modifier.animateItem().fillMaxWidth().padding(start = 4.dp, end = 0.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -93,7 +93,7 @@ fun LazyListScope.routinesPage(onNew: (Scheduler.Job?) -> Unit, onOpenTask: (Str
     }
     if (!Scheduler.exact && jobs.any { !it.overnight && !it.paused }) item(key = "r-exact") { ExactHint(Modifier.animateItem()) }
     if (jobs.isEmpty()) item(key = "r-empty") { EmptyRoutines(Modifier.animateItem()) { s -> onNew(starterJob(s)) } }
-    items(jobs, key = { "r-" + it.id }) { j -> RoutineCard(j, Modifier.animateItem(), onEdit = { onNew(j) }, onOpenTask = onOpenTask) }
+    items(jobs, key = { "r-" + it.id }) { j -> RoutineCard(j, Modifier.animateItem(), onEdit = { onNew(j) }, onOpenTask = onOpenTask, onChat = { onChat(j) }) }
 }
 
 @Composable
@@ -132,7 +132,7 @@ private fun EmptyRoutines(modifier: Modifier, onStarter: (Starter) -> Unit) {
 }
 
 @Composable
-private fun RoutineCard(j: Scheduler.Job, modifier: Modifier, onEdit: () -> Unit, onOpenTask: (String) -> Unit) {
+private fun RoutineCard(j: Scheduler.Job, modifier: Modifier, onEdit: () -> Unit, onOpenTask: (String) -> Unit, onChat: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val running = j.runs.lastOrNull()?.state == "running" && j.runs.last().taskId?.let { UiStore.find(it) }?.status.let {
@@ -142,13 +142,16 @@ private fun RoutineCard(j: Scheduler.Job, modifier: Modifier, onEdit: () -> Unit
     val alpha by animateFloatAsState(if (on) 1f else 0.6f, label = "on")
     Column(modifier.fillMaxWidth().clip(shape).background(if (running) Ph.AmberWash else Ph.Surface)
         .border(1.dp, if (running) Ph.AmberLine else Ph.Line, shape)
-        .clickable(onClickLabel = if (open) "Hide actions" else "Routine actions") { open = !open; confirm = false }
+        .clickable(onClickLabel = "Chat about this routine") { onChat() }
         .padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (running) PulseDot(Ph.Amber, 7)
             else PhIcon(if (j.prompt != null) PhIcons.Sparkle else PhIcons.Terminal, if (on) Ph.Amber else Ph.Muted, 15.dp)
             Text(j.name, style = Ph.title.copy(fontSize = 15.sp, color = if (on) Ph.Text else Ph.TextSoft), maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(if (open) Ph.Chip else Color.Transparent)
+                .clickable(onClickLabel = if (open) "Hide actions" else "Routine actions") { open = !open; confirm = false },
+                contentAlignment = Alignment.Center) { PhIcon(PhIcons.More, Ph.TextSoft, 16.dp) }
             Switch(on) { Scheduler.setPaused(j.id, on) }
         }
         Column(Modifier.graphicsLayer { this.alpha = alpha }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -157,6 +160,8 @@ private fun RoutineCard(j: Scheduler.Job, modifier: Modifier, onEdit: () -> Unit
                 style = Ph.monoSmall.copy(color = if (j.overnight) Ph.Cyan else Ph.TextSoft), maxLines = 2)
             if (on && !running) Text(nextLabel(j), style = Ph.monoSmall.copy(color = Ph.Amber))
             if (j.runs.isNotEmpty()) History(j, onOpenTask)
+            Text(if (j.chat?.let { UiStore.find(it) } != null) "tap to continue its chat" else "tap to chat about it",
+                style = Ph.monoSmall.copy(color = Ph.Muted))
             j.lastResult?.takeIf { it.isNotBlank() }?.let {
                 Text("last: $it", style = Ph.mono.copy(fontSize = 11.5.sp, color = Ph.Muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }

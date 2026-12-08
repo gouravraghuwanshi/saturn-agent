@@ -180,6 +180,7 @@ private fun PermissionsSheet(onDismiss: () -> Unit) {
         add(Triple(PhIcons.External, "Location", android.Manifest.permission.ACCESS_FINE_LOCATION))
         add(Triple(PhIcons.Folder, "Contacts", android.Manifest.permission.READ_CONTACTS))
         if (android.os.Build.VERSION.SDK_INT >= 33) add(Triple(PhIcons.Info, "Notifications", android.Manifest.permission.POST_NOTIFICATIONS))
+        if (android.os.Build.VERSION.SDK_INT >= 37) add(Triple(PhIcons.External, "Local network", Device.LOCAL_NETWORK))
     }
     PhSheet(onDismiss) {
         SheetTitle("Permissions", "Android asks you the first time Saturn needs each one. Tap to ask now, or to change it.")
@@ -227,6 +228,13 @@ private fun PermissionsSheet(onDismiss: () -> Unit) {
             Item(PhIcons.Cube, "Install apps", "Updates, and APKs Saturn builds for you (you confirm each)", trailing = {
                 Text(if (install) "Allowed" else "Off", style = Ph.monoSmall.copy(color = if (install) Ph.Green else Ph.Muted))
             }) { open(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES) }
+            Divider()
+            // Battery saving can pause Saturn (and its connection to the AI) while the screen is off.
+            val free = remember(tick) { ctx.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName) }
+            Item(PhIcons.Clock, "Battery: Unrestricted", "Keeps long jobs running with the screen off. Battery → Unrestricted", trailing = {
+                Text(if (free) "Allowed" else "Optimized", style = Ph.monoSmall.copy(color = if (free) Ph.Green else Ph.Muted))
+            }) { runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.fromParts("package", ctx.packageName, null))) } }
         }
         Text("Calls and texts only open the dialer or Messages filled in. You press call or send.",
             style = Ph.body.copy(fontSize = 12.5.sp, color = Ph.Muted), modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))

@@ -148,6 +148,8 @@ fun Composer(
     pulls: List<PullAction> = emptyList(),
     /** Narrower tools (the thinking chip shows only its bars), for when [extra] needs room, e.g. a stop button. */
     compactTools: Boolean = false,
+    /** The box got focus (Home starts a chat's pi then, so the first reply is quicker). */
+    onFocused: () -> Unit = {},
 ) {
     val view = androidx.compose.ui.platform.LocalView.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -455,7 +457,7 @@ fun Composer(
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Default),
                 maxLines = 6,
                 modifier = Modifier.fillMaxWidth().padding(start = 2.dp, bottom = 12.dp).focusRequester(focus)
-                    .onFocusChanged { inputFocused = it.isFocused }
+                    .onFocusChanged { if (it.isFocused && !inputFocused) onFocused(); inputFocused = it.isFocused }
                     .semantics { contentDescription = placeholder },
                 decorationBox = { inner ->
                     Box {

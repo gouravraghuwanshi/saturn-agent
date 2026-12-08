@@ -321,7 +321,14 @@ object UiStore : TaskManager.Listener {
     /** Chats whose pi should start in plan mode (read once, by [TaskManager.startupArgs]). */
     private val planStart: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 
-    fun newTask(text: String, cwd: File, images: List<Attachment> = emptyList()): TaskUi {
+    /** A new chat; [routine]: it's about that routine (it carries its settings, and becomes the routine's chat). */
+    fun newTask(text: String, cwd: File, images: List<Attachment> = emptyList(), routine: io.github.pimobile.runtime.Scheduler.Job? = null): TaskUi {
+        routine?.let { j ->
+            val ui = newTask(text + "\n\n" + routineNote(j), cwd, images)
+            io.github.pimobile.runtime.Scheduler.setChat(j.id, ui.task.id)
+            ("Routine · " + j.name).let { TaskManager.rename(ui.task, it); ui.title = it }
+            return ui
+        }
         val plan = homePlan && mode == Mode.CODING
         val key = spareKey(cwd)
         homePlan = false
@@ -457,6 +464,14 @@ object UiStore : TaskManager.Listener {
 
     const val IMAGE_NOTE = "[Attached image: "
     const val FILE_NOTE = "[Attached file: "
+    /** A message about a routine: "[Routine: <name> · id … · settings …]" (shown as a chip). */
+    const val ROUTINE_NOTE = "[Routine: "
+
+    private fun routineNote(j: io.github.pimobile.runtime.Scheduler.Job) = ROUTINE_NOTE + j.name + " · " +
+        io.github.pimobile.runtime.Scheduler.detail(j).replace("\n", " · ") +
+        " · this chat is about this routine. Change only what the user asks, e.g. `saturn-schedule edit ${j.id} --daily 09:30 --quiet off` " +
+        "(options: --name --prompt --daily/--weekdays HH:MM --cron --every Nh --cap 0.50|none --quiet on|off --overnight on|off --pause --resume); " +
+        "`saturn-schedule show ${j.id}` shows it]"
 
     /** The message text pi gets: what the user wrote plus where each attachment is saved. */
     private fun withImages(text: String, items: List<Attachment>) =

@@ -39,12 +39,14 @@ object Scheduler {
         val runs: MutableList<Run> = mutableListOf(),
         /** "When a page changes": the page to watch (the cron says how often to look). */
         val watch: String? = null,
+        /** The chat you talk about this routine in (tap the routine on Home to open it). */
+        var chat: String? = null,
     ) {
         fun json() = JSONObject().put("id", id).put("name", name).put("command", command).put("prompt", prompt)
             .put("cwd", cwd).put("artifacts", artifacts).put("cron", cron).put("next", next)
             .put("lastRun", lastRun).put("lastResult", lastResult)
             .put("paused", paused).put("cap", cap).put("quiet", quiet).put("overnight", overnight)
-            .put("runs", JSONArray(runs.map { it.json() })).put("watch", watch)
+            .put("runs", JSONArray(runs.map { it.json() })).put("watch", watch).put("chat", chat)
         companion object {
             fun from(o: JSONObject) = Job(o.getString("id"), o.optString("name"),
                 o.optString("command").takeIf { o.has("command") && it.isNotEmpty() },
@@ -55,7 +57,8 @@ object Scheduler {
                 o.optBoolean("paused"), o.optDouble("cap").takeIf { o.has("cap") && !it.isNaN() }, o.optBoolean("quiet"),
                 o.optBoolean("overnight"),
                 o.optJSONArray("runs")?.let { a -> (0 until a.length()).map { Run.from(a.getJSONObject(it)) }.toMutableList() } ?: mutableListOf(),
-                o.optString("watch").takeIf { o.has("watch") && it.isNotEmpty() })
+                o.optString("watch").takeIf { o.has("watch") && it.isNotEmpty() },
+                o.optString("chat").takeIf { o.has("chat") && it.isNotEmpty() })
         }
     }
 
@@ -155,10 +158,17 @@ object Scheduler {
         save(current().map { if (it.id == id) job else it }); arm(job)
     }
 
+    /** Remember which chat is about this routine. */
+    fun setChat(id: String, taskId: String?) {
+        val job = job(id) ?: return
+        job.chat = taskId
+        save(current().map { if (it.id == id) job else it })
+    }
+
     /** Replace a routine's settings (from the editor); keeps its history. */
     fun update(job: Job) {
         val old = job(job.id)
-        if (old != null) { job.runs.clear(); job.runs.addAll(old.runs); job.lastRun = old.lastRun }
+        if (old != null) { job.runs.clear(); job.runs.addAll(old.runs); job.lastRun = old.lastRun; if (job.chat == null) job.chat = old.chat }
         if (old?.watch != job.watch) PageWatch.forget(app, job.id)
         add(job)
     }
@@ -301,7 +311,10 @@ object Scheduler {
   saturn-schedule list
   saturn-schedule rm <id|name|all>
   saturn-schedule log <id|name>
-  saturn-schedule run <id|name>"""
+  saturn-schedule run <id|name>
+  saturn-schedule show <id|name>
+  saturn-schedule edit <id|name> [--name n] [--prompt "…"] [--cron "…"|--daily HH:MM|--weekdays HH:MM|--at HH:MM]
+      [--every Nh (watch)] [--watch <url>] [--cap 0.50|none] [--quiet on|off] [--overnight on|off] [--pause|--resume] [-- <command…>]"""
 
     /** `saturn-schedule` (argv = cwd, artifacts dir, args…). */
     fun cli(argv: List<String>): String {
@@ -320,6 +333,8 @@ object Scheduler {
             "log" -> { val j = find(args.getOrNull(1) ?: return USAGE); return File(logs, "${j.id}.log").takeIf { it.exists() }?.readText()?.takeLast(8000) ?: "No runs yet." }
             "run" -> { val j = find(args.getOrNull(1) ?: return USAGE); fire(j.id, manual = true); return "Started ${j.name}." }
             "watch" -> return watchCli(cwd, artifacts, args.drop(1))
+            "show", "info" -> return detail(find(args.getOrNull(1) ?: return USAGE))
+            "edit", "set", "change" -> return editCli(find(args.getOrNull(1) ?: return USAGE), args.drop(2))
             "in", "at", "cron" -> {}
             "-h", "--help", "help" -> return USAGE
             else -> throw IllegalArgumentException("unknown action \"$verb\"\n$USAGE")
@@ -375,6 +390,65 @@ object Scheduler {
             prompt?.takeIf { it.isNotBlank() } ?: "Tell me what changed on the page, in 3 lines at most.", cwd, artifacts, cron,
             now + 5_000, quiet = true, cap = 0.25, watch = url))
         return "Watching $url every ${every}h (first look in a few seconds). ${describe(job)}"
+    }
+
+    /** `saturn-schedule edit`: change only what's given; keeps the runs and the routine's chat. */
+    private fun editCli(old: Job, args: List<String>): String {
+        if (args.isEmpty()) throw IllegalArgumentException("nothing to change\n$USAGE")
+        var j = old.copy(runs = old.runs.toMutableList())
+        var cron = old.cron
+        var timeChanged = false
+        var i = 0
+        fun value(flag: String) = args.getOrNull(i + 1)?.also { i++ } ?: throw IllegalArgumentException("$flag needs a value")
+        fun onOff(flag: String) = when (value(flag).lowercase()) { "on", "yes", "true", "1" -> true; "off", "no", "false", "0" -> false
+            else -> throw IllegalArgumentException("$flag takes on or off") }
+        fun hhmm(flag: String) = Regex("(\\d{1,2}):(\\d{2})").matchEntire(value(flag))?.destructured?.let { (h, m) -> h.toInt() to m.toInt() }
+            ?.takeIf { it.first in 0..23 && it.second in 0..59 } ?: throw IllegalArgumentException("$flag takes HH:MM")
+        while (i < args.size) {
+            when (val a = args[i]) {
+                "--name" -> j = j.copy(name = value(a))
+                "--prompt" -> j = j.copy(prompt = value(a).takeIf { it.isNotBlank() }, command = null)
+                "--cron" -> { cron = value(a).also { Cron(it) }; timeChanged = true }
+                "--daily" -> { val (h, m) = hhmm(a); cron = "$m $h * * *"; timeChanged = true }
+                "--weekdays" -> { val (h, m) = hhmm(a); cron = "$m $h * * 1-5"; timeChanged = true }
+                "--at" -> { j.next = clock(value(a), System.currentTimeMillis()); cron = null }
+                "--every" -> { val h = value(a).removeSuffix("h").toIntOrNull()?.takeIf { it in listOf(1, 2, 3, 4, 6, 8, 12) }
+                    ?: throw IllegalArgumentException("--every takes 1h, 2h, 3h, 4h, 6h, 8h or 12h")
+                    cron = if (j.watch != null) "0 */$h * * *" else "0 9-21/$h * * *"; timeChanged = true }
+                "--watch" -> { val u = value(a); if (!u.startsWith("http://") && !u.startsWith("https://")) throw IllegalArgumentException("--watch needs a http(s) URL")
+                    j = j.copy(watch = u); if (cron == null) { cron = "0 */2 * * *"; timeChanged = true } }
+                "--cap" -> { val v = value(a); j.cap = if (v == "none" || v == "off") null else v.removePrefix("$").toDoubleOrNull()?.takeIf { it > 0 }
+                    ?: throw IllegalArgumentException("--cap takes dollars, e.g. 0.50, or none") }
+                "--quiet" -> j.quiet = onOff(a)
+                "--overnight" -> j.overnight = onOff(a)
+                "--pause" -> j.paused = true
+                "--resume" -> j.paused = false
+                "--" -> { j = j.copy(command = args.drop(i + 1).joinToString(" ").takeIf { it.isNotBlank() }, prompt = null); i = args.size }
+                else -> throw IllegalArgumentException("unknown option \"$a\"\n$USAGE")
+            }
+            i++
+        }
+        if (j.prompt == null && j.command == null) throw IllegalArgumentException("a routine needs a --prompt or a command")
+        j = j.copy(cron = cron)
+        if (timeChanged || (cron != null && j.next < System.currentTimeMillis())) cron?.let { j.next = Cron(it).next(System.currentTimeMillis()) }
+        update(j)
+        return "Updated.\n" + detail(j)
+    }
+
+    /** Everything about a routine, for its chat and `saturn-schedule show`. */
+    fun detail(j: Job): String {
+        val fmt = java.text.SimpleDateFormat("EEE d MMM HH:mm", java.util.Locale.getDefault())
+        return listOfNotNull(
+            "id: ${j.id}", "name: ${j.name}",
+            j.prompt?.let { "prompt: $it" } ?: "command: ${j.command}",
+            j.watch?.let { "watches: $it" },
+            j.cron?.let { "cron: $it" } ?: "once",
+            "next: ${fmt.format(java.util.Date(j.next))}" + if (j.overnight) " (then waits for charging + Wi-Fi)" else "",
+            "cap: " + (j.cap?.let { String.format(java.util.Locale.US, "$%.2f", it) } ?: "none"),
+            "tells the user: " + if (j.quiet) "only if something's new" else "every time",
+            if (j.paused) "paused" else null,
+            j.runs.takeIf { it.isNotEmpty() }?.let { r -> "last runs: " + r.takeLast(5).joinToString(", ") { "${fmt.format(java.util.Date(it.at))} ${it.state}" } },
+        ).joinToString("\n")
     }
 
     fun describe(j: Job): String {

@@ -88,9 +88,13 @@ private val Bands = listOf(0f to Color(0xFFF6E2B4), 0.16f to Color(0xFFEBCB8E), 
 
 /** The small Saturn mark: planet and tilted ring. */
 @Composable
-fun SaturnMark(modifier: Modifier) {
+fun SaturnMark(modifier: Modifier, glow: Float = 0f) {
     Canvas(modifier) {
         val c = center
+        // A soft light breathing behind the planet while Saturn works (glow 0..1).
+        if (glow > 0.01f) drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(
+            0f to Ph.Amber.copy(alpha = 0.55f * glow), 0.5f to Ph.Amber.copy(alpha = 0.18f * glow), 1f to androidx.compose.ui.graphics.Color.Transparent,
+            center = c, radius = size.minDimension * 0.85f), size.minDimension * 0.85f, c)
         drawCircle(Ph.Amber, radius = size.minDimension * 5f / 24f, center = c)
         rotate(-20f, c) {
             drawOval(Ph.Amber, topLeft = Offset(c.x - size.width * 10.5f / 24f, c.y - size.height * 3.6f / 24f),

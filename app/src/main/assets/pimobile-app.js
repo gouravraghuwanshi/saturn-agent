@@ -103,6 +103,23 @@ export default function (pi) {
     for (const k of ["path", "file_path", "filePath", "cwd", "dir", "directory"]) if (typeof input[k] === "string") input[k] = fixPath(input[k]);
     if (event.toolName === "bash" && typeof input.command === "string") input.command = fixCommand(input.command);
   });
+  // Android 17 keeps apps off the local network (adb to another phone, a dev server on the Wi-Fi, a printer)
+  // until the user allows it. Said once, when a command looks like it hit that wall, not in every prompt.
+  let toldLan = false;
+  const LAN_FAIL = /timed out|timeout|ETIMEDOUT|operation not permitted|EPERM|network is unreachable|no route to host|failed to connect|cannot connect|connection refused|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH/i;
+  const LAN_HOST = /\b(192\.168\.|10\.\d|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|[\w-]+\.local\b)|\badb\b|mdns|_adb-tls/i;
+  pi.on("tool_result", async (event) => {
+    if (toldLan || event.toolName !== "bash") return;
+    const text = (event.content ?? []).map((c) => c?.text ?? "").join("\n");
+    const cmd = String(event.input?.command ?? "");
+    if (!LAN_FAIL.test(text) || !(LAN_HOST.test(text) || LAN_HOST.test(cmd))) return;
+    toldLan = true;
+    const hint = "\n\n[Saturn: Android blocks local-network connections (other devices on the Wi-Fi, adb over Wi-Fi) until " +
+      "the user allows them. Run `saturn-allow-network` once (it shows Android's prompt, or says it's already allowed), then retry. " +
+      "For adb, see the phone skill.]";
+    return { content: [...(event.content ?? []), { type: "text", text: hint }] };
+  });
+
   // When a system path still fails, say where to go instead, so the next try works.
   pi.on("tool_result", async (event) => {
     if (!event.isError) return;

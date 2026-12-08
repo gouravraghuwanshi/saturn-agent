@@ -63,6 +63,9 @@ object BrowserBridge {
             rest.startsWith("/open") -> {
                 val task = Regex("task=([A-Za-z0-9_.-]+)").find(rest)?.groupValues?.get(1)
                     ?: return respond(out, 400, """{"error":"task required"}""")
+                if (task in BrowserManager.closedByUser) return respond(out, 410, JSONObject().put("error",
+                    "The user closed the browser. Don't open it again unless they ask: carry on without it " +
+                    "(web_fetch and web_search read pages) or ask them what they want.").toString())
                 val target = runCatching { BrowserManager.targetFor(task) }.getOrElse {
                     return respond(out, 500, JSONObject().put("error", it.message ?: it.toString()).toString())
                 }

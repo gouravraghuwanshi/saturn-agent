@@ -22,7 +22,7 @@ object TaskManager {
 
     class Task(
         val id: String,
-        val number: Int,
+        var number: Int,
         var title: String,
         val cwd: File,
         /** Loaded from disk at startup: its history lives in pi's session file. */
@@ -34,6 +34,8 @@ object TaskManager {
         /** Swiped away into the home screen's Archived section. */
         @Volatile var archived = false
         @Volatile var lastActivity: String = ""
+        /** Last time you sent it something (or made it): Home lists the most recent first. 0 = not known yet. */
+        @Volatile var activeAt: Long = 0
         internal var session: PiSession? = null
         /** Last time anything was sent to or heard from its pi. */
         @Volatile internal var lastUsed = System.currentTimeMillis()
@@ -84,20 +86,34 @@ object TaskManager {
     val activeCount get() = tasks.count { it.status in setOf(Status.STARTING, Status.RUNNING, Status.NEEDS_INPUT) } + extraActive
 
     /** Home-screen input: every new instruction becomes a new task. */
-    fun createTask(prompt: String, cwd: File = runtime.projects, images: JSONArray? = null, beforeStart: (Task) -> Unit = {}): Task {
+    fun createTask(prompt: String, cwd: File = runtime.projects, images: JSONArray? = null, spareKey: String? = null,
+                   beforeStart: (Task) -> Unit = {}): Task {
+        val reuse = takeSpare(cwd, spareKey)
+        val title = (prompt.lineSequence().firstOrNull { it.isNotBlank() && !it.startsWith("[Attached image:") && !it.startsWith("[Attached file:") } ?: "Attachment").take(80)
         val task = synchronized(_tasks) {
-            Task(
-                id = "task-" + UUID.randomUUID().toString().take(8),
-                number = (_tasks.maxOfOrNull { it.number } ?: 0) + 1,
-                title = (prompt.lineSequence().firstOrNull { it.isNotBlank() && !it.startsWith("[Attached image:") && !it.startsWith("[Attached file:") } ?: "Attachment").take(80),
-                cwd = cwd,
-            ).also { it.sessionId = UUID.randomUUID().toString(); _tasks.add(0, it) }
+            val number = (_tasks.maxOfOrNull { it.number } ?: 0) + 1
+            // Busy from now on, even while the spare finishes starting (see [awaiting]).
+            (reuse?.task?.also { it.number = number; it.title = title; awaiting.add(it.id); it.status = Status.STARTING }
+                ?: Task(id = "task-" + UUID.randomUUID().toString().take(8), number = number, title = title, cwd = cwd)
+                    .also { it.sessionId = UUID.randomUUID().toString() })
+                .also { it.activeAt = System.currentTimeMillis(); _tasks.add(0, it) }
         }
         beforeStart(task)
         save()
-        send(task, prompt, images)
+        if (reuse != null) io.execute {
+            // Still starting: wait for it (that's still sooner than starting another), then tell the chat it's up.
+            reuse.ready.await(60, java.util.concurrent.TimeUnit.SECONDS)
+            if (task.session?.isAlive == true) emit(task, JSONObject().put("type", SESSION_STARTED), null)
+            send(task, prompt, images)
+        } else send(task, prompt, images)
         return task
     }
+
+    /** You just sent this chat something: it moves to the top of Home. */
+    fun touch(task: Task) { task.activeAt = System.currentTimeMillis(); io.execute { save() } }
+
+    /** A restored chat's last activity, learned from its session file (once, for chats saved before activeAt). */
+    fun learnActive(task: Task, at: Long) { if (task.activeAt == 0L && at > 0) { task.activeAt = at; io.execute { save() } } }
 
     /** Continue a task's conversation; starts/resumes its process if needed. */
     fun send(task: Task, text: String, images: JSONArray? = null) {
@@ -274,7 +290,7 @@ object TaskManager {
     fun adopt(sessionId: String, title: String, cwd: File): Task {
         val task = synchronized(_tasks) {
             Task("task-" + UUID.randomUUID().toString().take(8), (_tasks.maxOfOrNull { it.number } ?: 0) + 1,
-                title.take(80), cwd, restored = true).also { it.sessionId = sessionId; _tasks.add(0, it) }
+                title.take(80), cwd, restored = true).also { it.sessionId = sessionId; it.activeAt = System.currentTimeMillis(); _tasks.add(0, it) }
         }
         save()
         emit(task, null, null)
@@ -308,8 +324,58 @@ object TaskManager {
      * After installing/removing packages: end idle task processes so they
      * reload resources on their next message. Running tasks are left alone.
      */
-    fun restartIdle() = tasks.filter { it.status == Status.IDLE && it.session != null }.forEach { t ->
-        io.execute { t.session?.stop(); t.session = null; setStatus(t, Status.STOPPED) }
+    fun restartIdle() {
+        dropSpare()
+        tasks.filter { it.status == Status.IDLE && it.session != null }.forEach { t ->
+            io.execute { t.session?.stop(); t.session = null; setStatus(t, Status.STOPPED) }
+        }
+    }
+
+    // ------------------------------------------------ a pi started ahead for the next new chat
+
+    /**
+     * Starting pi (node, extensions, skills) takes seconds on a phone. When you tap Home's message box, a pi for
+     * the chat you're about to make starts in the background; sending adopts it instead of starting a new one.
+     * [key] says what it was set up for (mode, model…): a spare started for something else is not used.
+     */
+    private class Spare(val task: Task, val key: String, val ready: java.util.concurrent.CountDownLatch)
+    @Volatile private var spare: Spare? = null
+    private const val SPARE_MS = 3 * 60_000L
+    private val spareTimeout = Runnable { dropSpare() }
+    /** The commands (skills, prompts, extension commands) a spare's pi offers, for Home's / menu: (key, data). */
+    var onSpareCommands: ((String, JSONObject) -> Unit)? = null
+
+    fun prepareSpare(cwd: File, key: String, setup: (Task) -> Unit = {}) {
+        main.removeCallbacks(spareTimeout); main.postDelayed(spareTimeout, SPARE_MS)
+        val s = spare
+        if (s != null && s.key == key && s.task.cwd == cwd && (s.ready.count > 0 || s.task.session?.isAlive == true)) return
+        dropSpare()
+        val t = Task("task-" + UUID.randomUUID().toString().take(8), 0, "", cwd).apply { sessionId = UUID.randomUUID().toString() }
+        val made = Spare(t, key, java.util.concurrent.CountDownLatch(1))
+        setup(t)
+        spare = made
+        io.execute {
+            try {
+                ensureSession(t, quiet = true)
+                runCatching { request(t, JSONObject().put("type", "get_commands"), 15) }
+                    .onSuccess { data -> main.post { onSpareCommands?.invoke(key, data) } }
+            } finally { made.ready.countDown() }
+        }
+    }
+
+    fun dropSpare() {
+        val s = spare ?: return
+        spare = null
+        io.execute { s.ready.await(60, java.util.concurrent.TimeUnit.SECONDS); s.task.session?.stop(); s.task.session = null }
+    }
+
+    /** The spare, if it suits a new chat in [cwd] set up as [key]; it's no longer spare. */
+    private fun takeSpare(cwd: File, key: String?): Spare? {
+        val s = spare ?: return null
+        if (key == null || s.key != key || s.task.cwd != cwd) { dropSpare(); return null } // set up for something else
+        spare = null
+        main.removeCallbacks(spareTimeout)
+        return s
     }
 
     /** Removes the card and ends the process. pi's session file is kept on disk. */
@@ -459,7 +525,7 @@ object TaskManager {
         val arr = JSONArray()
         tasks.forEach {
             arr.put(JSONObject().put("id", it.id).put("number", it.number).put("title", it.title)
-                .put("cwd", it.cwd.path).put("status", it.status.name).put("sessionId", it.sessionId).put("archived", it.archived))
+                .put("cwd", it.cwd.path).put("status", it.status.name).put("sessionId", it.sessionId).put("archived", it.archived).put("activeAt", it.activeAt))
         }
         runCatching { store.writeText(arr.toString()) }
     }
@@ -471,7 +537,7 @@ object TaskManager {
                 val o = arr.getJSONObject(i)
                 // Processes don't survive app death: a task that was active is now resumable.
                 _tasks.add(Task(o.getString("id"), o.getInt("number"), o.getString("title"), File(o.getString("cwd")), restored = true)
-                    .apply { sessionId = o.optString("sessionId").ifBlank { id }; archived = o.optBoolean("archived") })
+                    .apply { sessionId = o.optString("sessionId").ifBlank { id }; archived = o.optBoolean("archived"); activeAt = o.optLong("activeAt") })
             }
         }
     }

@@ -173,7 +173,7 @@ fun StoreScreen(onBack: () -> Unit) {
     open?.let { p ->
         PackageSheet(p, isInstalled = p.installSpec in installed, compat = compat[p.name], onDismiss = { open = null },
             onChanged = {
-                UiStore.commands = emptyList() // refetched from pi so new skills/commands show in the / palette
+                UiStore.clearCommands() // refetched from pi so new skills/commands show in the / palette
                 scope.launch { installed = withContext(Dispatchers.IO) { Store.installed(UiStore.runtime) } }
             })
     }

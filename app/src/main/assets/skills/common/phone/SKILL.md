@@ -58,6 +58,7 @@ Saturn is closed. Never use `sleep` or background loops for this.
     saturn-schedule at 07:30 -- termux-notification -t "Wake up" -c "Morning!"
     saturn-schedule cron "0 9 * * 1-5" --prompt "Summarise today's top tech news into an artifact"
     saturn-schedule list · saturn-schedule rm <id> · saturn-schedule log <id>
+    saturn-schedule show <id> · saturn-schedule edit <id> --daily 09:00 --prompt "…" --cap 0.50 --quiet off (only what changes)
 `-- <command>` runs a shell command (in the current directory); `--prompt "…"` starts a new Saturn task with
 that prompt. Times are the phone's local time. Tell the user what you scheduled and when.
 

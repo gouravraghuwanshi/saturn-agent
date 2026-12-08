@@ -476,7 +476,18 @@ fun HomeScreen(
                         })
                 }
                 if (page == 1) {
-                    routinesPage(onNew = { j -> routineEdit = j; sheet = "routine" }, onOpenTask = { id -> UiStore.find(id)?.let(onOpen) })
+                    routinesPage(onNew = { j -> routineEdit = j; sheet = "routine" }, onOpenTask = { id -> UiStore.find(id)?.let(onOpen) },
+                        onChat = { j ->
+                            // Its chat, if it has one; otherwise the next message from Home starts it.
+                            val chat = j.chat?.let { UiStore.find(it) }
+                            if (chat != null) onOpen(chat)
+                            else {
+                                // No chat yet: start one about it right away and jump in.
+                                val t = UiStore.newTask("Let's go over this routine. In two lines: what it does and when it runs next, then ask what I'd like to change.",
+                                    File(j.cwd.takeIf { it.isNotBlank() } ?: project), routine = j)
+                                onOpen(t)
+                            }
+                        })
                     item(key = "filler") { Spacer(Modifier.height(with(density) { fillerPx.toDp() })) }
                     return@LazyColumn
                 }

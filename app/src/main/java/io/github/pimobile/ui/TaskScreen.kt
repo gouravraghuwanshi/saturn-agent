@@ -1261,6 +1261,20 @@ private fun DialogCard(t: TaskUi, d: Item.Dialog) {
 }
 
 
+/** "About routine · <name>": a message started from a routine carries its settings for Saturn. */
+@Composable
+fun RoutineChip(name: String, onClose: (() -> Unit)? = null) {
+    Row(Modifier.clip(RoundedCornerShape(10.dp)).background(Ph.AmberWash).border(1.dp, Ph.AmberLine, RoundedCornerShape(10.dp))
+        .padding(start = 10.dp, end = if (onClose != null) 4.dp else 10.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        PhIcon(PhIcons.Clock, Ph.Amber, 13.dp)
+        Text("routine · $name", style = Ph.mono.copy(fontSize = 12.sp, color = Ph.Amber), maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        if (onClose != null) Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Not about this routine") { onClose() },
+            contentAlignment = Alignment.Center) { PhIcon(PhIcons.Close, Ph.Muted, 12.dp) }
+    }
+}
+
 /** Your message; tap it for Branch from here / Copy. Attached images show as thumbnails. */
 @Composable
 private fun UserMessage(t: TaskUi, item: Item.User) {
@@ -1268,7 +1282,8 @@ private fun UserMessage(t: TaskUi, item: Item.User) {
     val lines = item.text.lines()
     val images = lines.filter { it.startsWith(UiStore.IMAGE_NOTE) }.map { it.removePrefix(UiStore.IMAGE_NOTE).removeSuffix("]") }
     val files = lines.filter { it.startsWith(UiStore.FILE_NOTE) }.map { it.removePrefix(UiStore.FILE_NOTE).removeSuffix("]") }
-    val text = lines.filterNot { it.startsWith(UiStore.IMAGE_NOTE) || it.startsWith(UiStore.FILE_NOTE) }.joinToString("\n").trim()
+    val routine = lines.firstOrNull { it.startsWith(UiStore.ROUTINE_NOTE) }?.removePrefix(UiStore.ROUTINE_NOTE)?.substringBefore(" · ")
+    val text = lines.filterNot { it.startsWith(UiStore.IMAGE_NOTE) || it.startsWith(UiStore.FILE_NOTE) || it.startsWith(UiStore.ROUTINE_NOTE) }.joinToString("\n").trim()
     val context = androidx.compose.ui.platform.LocalContext.current
     val copy = copier()
     // Your message as a prompt line: an amber › and your words, like typing at a terminal.
@@ -1283,6 +1298,7 @@ private fun UserMessage(t: TaskUi, item: Item.User) {
                 if (text.isNotEmpty()) SelectionContainer { Text(text, style = Ph.body.copy(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
                     color = if (Ph.paper) Ph.Text else Color(0xFFF3E6D0))) }
                 if (images.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { images.forEach { Thumb(it, 92) } }
+                routine?.let { RoutineChip(it) }
                 files.forEach { path ->
                     FileChip(java.io.File(path).name, onClick = {
                         runCatching {

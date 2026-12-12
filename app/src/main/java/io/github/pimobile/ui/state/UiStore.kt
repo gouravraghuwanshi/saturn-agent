@@ -464,6 +464,10 @@ object UiStore : TaskManager.Listener {
 
     const val IMAGE_NOTE = "[Attached image: "
     const val FILE_NOTE = "[Attached file: "
+    /** "Save as skill" (chat menu): a plain message in the same chat; Saturn's skill-creator skill knows the rest. */
+    fun saveAsSkill(ui: TaskUi) = send(ui, "Based on this chat, create a skill for what we did, so you can do it again next time. " +
+        "Save it in ~/.pi/agent/skills.")
+
     /** A message about a routine: "[Routine: <name> · id … · settings …]" (shown as a chip). */
     const val ROUTINE_NOTE = "[Routine: "
 

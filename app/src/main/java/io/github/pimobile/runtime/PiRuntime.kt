@@ -218,6 +218,8 @@ This chat is in Saturn's coding mode: a software project. Work like a careful se
         if (mark.exists() && mark.readText() == stamp) return
         skills.deleteRecursively()
         copyAssetDir("skills", skills)
+        // Built-in skills the user removed (Store → Skills) stay removed across updates.
+        disabledSkills().forEach { n -> listOf("common", "everyday").forEach { g -> File(skills, "$g/$n").deleteRecursively() } }
         File(usr, "share/saturn-ext").deleteRecursively()
         copyAssetDir("pi-extensions", File(usr, "share/saturn-ext"))
         // Helpers the subagent tool can start (scout, planner, reviewer, worker); they use the chat's model.
@@ -433,6 +435,35 @@ This chat is in Saturn's coding mode: a software project. Work like a careful se
     }
 
     /** Copies an assets folder (and its subfolders) to [dest]. */
+    /** A skill that ships with Saturn: [group] is common (every chat) or everyday (Daily mode only). */
+    class BuiltinSkill(val group: String, val name: String, val description: String)
+
+    private val disabledSkillsFile get() = File(home, ".pi/agent/saturn-removed-skills")
+
+    fun disabledSkills(): Set<String> = runCatching { disabledSkillsFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }.toSet() }
+        .getOrDefault(emptySet())
+
+    fun builtinSkills(): List<BuiltinSkill> = listOf("common", "everyday").flatMap { g ->
+        ctx.assets.list("skills/$g").orEmpty().filter { !it.startsWith("_") }.mapNotNull { n ->
+            val md = runCatching { ctx.assets.open("skills/$g/$n/SKILL.md").bufferedReader().readText() }.getOrNull() ?: return@mapNotNull null
+            val desc = Regex("(?m)^description:\\s*(.*)$").find(md)?.groupValues?.get(1)?.trim()?.trim('"', '\'') ?: ""
+            BuiltinSkill(g, n, desc)
+        }
+    }.sortedBy { it.name }
+
+    /** Removes a built-in skill (until restored), or puts it back from the app. New chats pick the change up. */
+    @Synchronized fun setSkillEnabled(skill: BuiltinSkill, on: Boolean) {
+        val set = disabledSkills().toMutableSet().apply { if (on) remove(skill.name) else add(skill.name) }
+        disabledSkillsFile.parentFile?.mkdirs()
+        disabledSkillsFile.writeText(set.sorted().joinToString("\n"))
+        val dir = File(skills, "${skill.group}/${skill.name}")
+        dir.deleteRecursively()
+        if (on) copyAssetDir("skills/${skill.group}/${skill.name}", dir)
+    }
+
+    fun builtinSkillText(skill: BuiltinSkill) = runCatching {
+        ctx.assets.open("skills/${skill.group}/${skill.name}/SKILL.md").bufferedReader().readText() }.getOrNull()
+
     private fun copyAssetDir(path: String, dest: File) {
         dest.mkdirs()
         for (n in ctx.assets.list(path).orEmpty()) {

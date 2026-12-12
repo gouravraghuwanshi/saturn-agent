@@ -775,6 +775,9 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
                 add(MenuAction("Model", PhIcons.Cube, hint = io.github.pimobile.ui.state.modelLabel(t.model ?: UiStore.model)?.first) { sheet = "model" })
                 add(MenuAction("Session info", PhIcons.Info) { sheet = "session" })
                 add(MenuAction("Session tree", PhIcons.Branch) { sheet = "tree" })
+                // Saturn writes a skill from what worked here (into ~/.pi/agent/skills); it shows in Store → Skills → Yours.
+                if (!running && t.items.any { it is io.github.pimobile.ui.state.Item.Assistant })
+                    add(MenuAction("Save as skill", PhIcons.Sparkle) { UiStore.saveAsSkill(t) })
                 add(MenuAction("Copy last reply", PhIcons.Copy, run = cmd("copy")))
                 add(MenuAction("Export & share", PhIcons.Share, hint = "html", run = cmd("export")))
                 add(MenuAction("Branch chat", PhIcons.Fork) {

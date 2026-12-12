@@ -1337,7 +1337,21 @@ object UiStore : TaskManager.Listener {
             }
             "auto_retry_start" -> ui.items.add(Item.Notice(ui.key("n"),
                 "Retrying (${r.optInt("attempt")}/${r.optInt("maxAttempts")}): ${r.optString("errorMessage")}", false))
-            "compaction_start" -> ui.items.add(Item.Notice(ui.key("n"), "Compacting context…", false))
+            "compaction_start" -> ui.items.add(Item.Notice(ui.key("n"), COMPACTING, false))
+            "compaction_end" -> {
+                val res = r.optJSONObject("result")
+                when {
+                    res != null -> {
+                        fun k(n: Long) = if (n >= 1000) String.format(java.util.Locale.US, "%.1fk", n / 1000.0) else "$n"
+                        val before = res.optLong("tokensBefore"); val after = res.optLong("estimatedTokensAfter")
+                        compactNote(ui, "Compacted" + (if (after in 1 until before) ": ${k(before)} → ${k(after)} tokens" else "") +
+                            ". Older messages are now a summary for Saturn; you still see them here.", false)
+                        TaskManager.command(ui.task, JSONObject().put("type", "get_state"))
+                    }
+                    r.optBoolean("aborted") -> compactNote(ui, "Compaction stopped.", false)
+                    else -> compactFailed(ui, r.optString("errorMessage"))
+                }
+            }
             "extension_error" -> ui.items.add(Item.Notice(ui.key("n"), "Extension error: ${r.optString("error")}", true))
             "extension_ui_request" -> extensionUi(ui, r)
             "response" -> response(ui, r)
@@ -1437,11 +1451,27 @@ object UiStore : TaskManager.Listener {
         }
     }
 
+    private const val COMPACTING = "Compacting context…"
+
+    /** Replaces the "Compacting…" line with how it went (pi can report a failure twice: as an event and a reply). */
+    private fun compactNote(ui: TaskUi, text: String, error: Boolean) {
+        val last = ui.items.lastOrNull()
+        if (last is Item.Notice && last.text == COMPACTING) ui.items.removeAt(ui.items.lastIndex)
+        if ((ui.items.lastOrNull() as? Item.Notice)?.text == text) return
+        ui.items.add(Item.Notice(ui.key("n"), text, error))
+    }
+
+    private fun compactFailed(ui: TaskUi, why: String) =
+        if (why.contains("nothing to compact", ignoreCase = true))
+            compactNote(ui, "Nothing to compact yet: this chat is still short, so there's nothing to summarise.", false)
+        else compactNote(ui, "Couldn't compact: ${why.ifBlank { "unknown error" }}", true)
+
     private fun response(ui: TaskUi, r: JSONObject) {
         if (!r.optBoolean("success")) {
             // A task that can't use the default (e.g. its provider was signed out) just keeps its own model.
             if (r.optString("id").startsWith("align")) return
             retryStep.remove(ui.task.id)
+            if (r.optString("command") == "compact") { compactFailed(ui, r.optString("error")); return }
             ui.items.add(Item.Notice(ui.key("n"), "${r.optString("command")}: ${r.optString("error")}", true))
             return
         }

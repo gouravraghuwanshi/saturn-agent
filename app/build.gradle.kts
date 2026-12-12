@@ -17,6 +17,9 @@ android {
         targetSdk = 37
         versionCode = 28
         versionName = "1.2.7"
+        // What's new (shown once after an update): this version's store changelog, so the notes are written once.
+        val notes = rootProject.file("fastlane/metadata/android/en-US/changelogs/$versionCode.txt").takeIf { it.exists() }?.readText()?.trim().orEmpty()
+        buildConfigField("String", "WHATS_NEW", "\"" + notes.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"")
         ndk { abiFilters += "arm64-v8a" }
     }
 

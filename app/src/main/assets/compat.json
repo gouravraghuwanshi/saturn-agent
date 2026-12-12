@@ -11,7 +11,8 @@
    "status": "works",
    "version": "7.0.1",
    "description": "MCP (Model Context Protocol) adapter extension for Pi coding agent",
-   "weekly": 434782
+   "weekly": 434782,
+   "note": "Not needed: Saturn has MCP built in. Add servers in Connectors instead."
   },
   "modern-web-guidance": {
    "status": "works",

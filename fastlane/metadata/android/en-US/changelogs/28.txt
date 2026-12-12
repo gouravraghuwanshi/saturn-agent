@@ -1,0 +1,1 @@
+Saturn 1.2.7. Updated to pi 1.10.0: less memory per chat, faster chats with images, sturdier long chats and MCP connectors, cheaper DeepSeek caching, and new models (GPT-6.3 Astra, Google AI Ultra plan). No pi telemetry. pi-mcp-adapter isn't needed any more: Saturn has MCP built in (Connectors).

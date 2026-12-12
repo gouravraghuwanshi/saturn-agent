@@ -1442,6 +1442,8 @@ private fun classifyError(raw: String): ErrorKind {
     return when {
         e.startsWith("reply cut off") -> ErrorKind("Reply cut off", "The model hit its output limit before it finished (common with free " +
             "models and big files). Continue asks it to carry on in smaller parts; a model with a bigger output limit also helps.", listOf("retry", "model"))
+        e.startsWith("couldn't compact") -> ErrorKind("Couldn't compact", "Saturn couldn't summarise this chat. The chat is unchanged; " +
+            "try again, or switch to another model if it keeps failing.", listOf("compact", "model"))
         e.startsWith("extension error") -> ErrorKind("An extension failed", "One of pi's extensions hit an error. The task itself may be fine.", listOf("retry"))
         has("429", "rate limit", "rate_limit", "too many requests", "ratelimit") ->
             ErrorKind("Rate limited", "The AI is getting too many requests right now. Wait a moment, or switch to another model.", listOf("retry", "model"))
@@ -1491,7 +1493,7 @@ private fun ErrorCard(t: TaskUi, raw: String, actionable: Boolean, onSheet: (Str
                     "retry" -> (if (UiStore.canContinue(t)) "Continue" else "Retry") to PhIcons.Retry
                     "model" -> "Switch model" to PhIcons.Cube
                     "login" -> "Log in" to PhIcons.Key
-                    else -> "Compact" to PhIcons.Compact
+                    else -> (if (k.title == "Couldn't compact") "Try again" else "Compact") to PhIcons.Compact
                 }
                 val primary = i == 0
                 Row(Modifier.clip(RoundedCornerShape(10.dp)).background(if (primary) Ph.AmberWash else Color.Transparent)

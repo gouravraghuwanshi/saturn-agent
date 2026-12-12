@@ -166,6 +166,7 @@ fun HomeScreen(
         kotlinx.coroutines.delay(350); UiStore.focusComposer = false
         runCatching { homeFocus.requestFocus(); keyboard?.show() }
     }
+    WhatsNewPopup() // once after an update: this version's notes
     val projectDir = UiStore.currentProject
     val project = projectDir.path
     val isGeneral = projectDir.canonicalPath == UiStore.runtime.projects.canonicalPath

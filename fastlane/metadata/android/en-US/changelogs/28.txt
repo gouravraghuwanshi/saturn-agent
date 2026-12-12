@@ -1,0 +1,1 @@
+Saturn 1.2.7. Updated to pi 1.10.0: less memory, faster image chats, sturdier MCP, new models, no pi telemetry. New Skill Store: Saturn's built-in skills (remove any to save tokens), more from the store, and your own. Chat ⋯ → Save as skill turns a chat into one. Compaction now says how it went. pi-mcp-adapter isn't needed: MCP is built in.

@@ -700,7 +700,9 @@ fun SessionSheet(t: TaskUi, onDismiss: () -> Unit) {
                 "Messages" to "${d.optInt("userMessages")} you · ${d.optInt("assistantMessages")} Saturn · ${d.optInt("toolCalls")} tool calls",
                 "Tokens" to "${k(tok.optLong("input"))} in · ${k(tok.optLong("output"))} out · ${k(tok.optLong("cacheRead"))} cached",
                 "Cost" to String.format(Locale.US, "$%.4f", d.optDouble("cost", 0.0)),
-                "Context" to (ctx?.let { "${k(it.optLong("tokens"))}" + (it.optDouble("percent", -1.0).takeIf { p -> p >= 0 }?.let { p -> String.format(Locale.US, " (%.1f%%)", p) } ?: "") } ?: "—"),
+                // pi sends tokens: null right after a compaction, until the next reply measures it again.
+                "Context" to (ctx?.takeIf { !it.isNull("tokens") }?.let { "${k(it.optLong("tokens"))}" + (it.optDouble("percent", -1.0).takeIf { p -> p >= 0 }?.let { p -> String.format(Locale.US, " (%.1f%%)", p) } ?: "") }
+                    ?: if (ctx != null) "measured after the next reply" else "—"),
                 "Model" to (t.model ?: UiStore.model ?: "—"),
                 "Thinking" to (t.thinkingLevel ?: "—"),
                 "Session id" to d.optString("sessionId"),

@@ -68,7 +68,9 @@ read pi's own docs (paths are in your system prompt).
 
 ## Extensions and tools
 - **Extension store** (cube icon or Saturn menu): install pi packages from pi.dev (new tools, commands,
-  skills). `/reload` loads changes into idle chats.
+  skills). `/reload` loads changes into idle chats. Its **Skills** tab is the Skill Store (skills from the
+  saturn-skills GitHub repo) plus "Yours": skills on this phone. A chat's ⋯ → **Save as skill** has Saturn
+  write a skill from what worked in that chat.
 - **Terminal** (Saturn menu): a bash shell with node, npm, git, curl, rg; `npm i -g <pkg>` installs
   tools; `apk add` / `pip install` get Linux and Python packages. `saturn-fetch` shows system info.
 - Settings → Check Saturn's tools tests that everything works.

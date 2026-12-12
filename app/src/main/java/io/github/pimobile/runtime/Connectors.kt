@@ -196,10 +196,6 @@ object Connectors {
 
     private fun listJson(): List<Server> {
         if (!file.exists()) return emptyList()
-        // Saturn 1.2.3 test builds wrote "openUi": pi-mcp-adapter only takes it in its own config and warns in
-        // every chat about it in mcp.json. MCP_UI_VIEWER=none (PiRuntime) covers that now.
-        read().let { j -> val all = j.optJSONObject("mcpServers")
-            if (all != null && all.keys().asSequence().toList().map { all.optJSONObject(it)?.remove("openUi") != null }.any { it }) write(j) }
         val out = pi(listOf("mcp", "list", "--json"), 90)
         val start = out.indexOf('{')
         if (start < 0) error(out.lines().lastOrNull { it.isNotBlank() } ?: "no answer from pi")

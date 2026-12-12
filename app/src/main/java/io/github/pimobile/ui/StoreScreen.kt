@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +75,7 @@ fun StoreScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(Store.Filter.ALL) }
+    var tab by rememberSaveable { mutableStateOf(0) } // 0 Skills (first: Saturn's own), 1 Extensions
     val results = remember { mutableStateListOf<Store.Pkg>() }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -117,9 +119,18 @@ fun StoreScreen(onBack: () -> Unit) {
         Row(Modifier.padding(start = 6.dp, end = 16.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Back") { onBack() },
                 contentAlignment = Alignment.Center) { PhIcon(PhIcons.Back, Ph.TextSoft, 22.dp, "Back") }
-            Text("Extensions", style = Ph.heading, modifier = Modifier.weight(1f))
-            Text("from pi.dev", style = Ph.monoSmall)
+            Text(if (tab == 0) "Skills" else "Extensions", style = Ph.heading, modifier = Modifier.weight(1f))
+            // Skills (built in, the Saturn skills repo, yours) come first; extensions from pi.dev (npm).
+            Row(Modifier.clip(RoundedCornerShape(12.dp)).border(1.dp, Ph.LineStrong, RoundedCornerShape(12.dp)).padding(3.dp)) {
+                listOf("Skills", "Extensions").forEachIndexed { i, label ->
+                    Text(label, style = Ph.mono.copy(fontSize = 12.5.sp, color = if (tab == i) Ph.Ground else Ph.TextSoft,
+                        fontWeight = if (tab == i) FontWeight.SemiBold else FontWeight.Normal),
+                        modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(if (tab == i) Ph.Text else Color.Transparent)
+                            .clickable { tab = i }.padding(horizontal = 10.dp, vertical = 7.dp))
+                }
+            }
         }
+        if (tab == 0) { SkillsTab(Modifier.weight(1f)); return@Column }
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(14.dp)).background(Ph.Surface)

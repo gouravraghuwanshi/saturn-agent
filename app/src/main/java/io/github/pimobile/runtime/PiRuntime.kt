@@ -312,6 +312,8 @@ This chat is in Saturn's coding mode: a software project. Work like a careful se
         "NODE_PATH" to globalModules.path,
         "SATURN_NPM_CLI" to npmCli.path,
         "PI_SKIP_VERSION_CHECK" to "1",
+        // Saturn promises no telemetry: older pi versions pinged pi.dev with their version on interactive start.
+        "PI_TELEMETRY" to "0",
         // npm is bundled with the app; its "new version available" notice is noise here.
         "NPM_CONFIG_UPDATE_NOTIFIER" to "false",
         "NPM_CONFIG_FUND" to "false",

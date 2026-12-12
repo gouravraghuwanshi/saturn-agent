@@ -3,7 +3,7 @@
 # app/src/main/assets/pi-bundle.zip, which the app extracts on first launch.
 set -euo pipefail
 
-PI_VERSION="${PI_VERSION:-1.5.2}"
+PI_VERSION="${PI_VERSION:-1.10.0}"
 # npm is needed on-device for `pi install npm:...`
 NPM_VERSION="${NPM_VERSION:-11.21.1}"
 HERE="$(cd "$(dirname "$0")" && pwd)"

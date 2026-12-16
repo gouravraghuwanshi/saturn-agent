@@ -59,6 +59,7 @@ import io.github.pimobile.ui.components.PhIcons
 import io.github.pimobile.ui.components.PulseDot
 import io.github.pimobile.ui.state.UiStore
 import io.github.pimobile.ui.theme.Ph
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -79,41 +80,115 @@ fun StoreScreen(onBack: () -> Unit) {
     val results = remember { mutableStateListOf<Store.Pkg>() }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var installed by remember { mutableStateOf(Store.installed(UiStore.runtime)) }
+    var installed by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var disabled by remember { mutableStateOf<Set<String>>(emptySet()) }
     var open by remember { mutableStateOf<Store.Pkg?>(null) }
     var endReached by remember { mutableStateOf(false) }
+    var nextFrom by remember { mutableStateOf(0) }
+    var loadSeq by remember { mutableStateOf(0) }
+    var reloadTick by remember { mutableStateOf(0) }
+    var busySpec by remember { mutableStateOf<String?>(null) }
+    var logSpec by remember { mutableStateOf<String?>(null) }
+    val activeLog = remember { mutableStateListOf<String>() }
     val ctx = LocalContext.current
     var compat by remember { mutableStateOf<Map<String, Store.Compat>>(emptyMap()) }
-    LaunchedEffect(Unit) { compat = withContext(Dispatchers.IO) { runCatching { Store.compat(ctx) }.getOrDefault(emptyMap()) } }
+    LaunchedEffect(Unit) {
+        val (c, inst, dis) = withContext(Dispatchers.IO) {
+            Triple(
+                runCatching { Store.compat(ctx) }.getOrDefault(emptyMap()),
+                runCatching { Store.installed(UiStore.runtime) }.getOrDefault(emptySet()),
+                runCatching { Store.disabled(UiStore.runtime) }.getOrDefault(emptySet()),
+            )
+        }
+        compat = c; installed = inst; disabled = dis
+    }
     val list = rememberLazyListState()
 
+    fun refreshInstalled() {
+        UiStore.clearCommands() // refetched from pi so new skills/commands show in the / palette
+        scope.launch {
+            val (inst, dis) = withContext(Dispatchers.IO) {
+                Store.installed(UiStore.runtime) to Store.disabled(UiStore.runtime)
+            }
+            installed = inst; disabled = dis
+        }
+    }
+
+    fun runPackageAction(p: Store.Pkg, action: String) {
+        if (busySpec != null) return
+        val spec = p.installSpec
+        busySpec = spec; logSpec = spec; activeLog.clear()
+        scope.launch {
+            if (action == "enable") {
+                val ok = withContext(Dispatchers.IO) { Store.enableExtensions(UiStore.runtime, spec) }
+                busySpec = null
+                activeLog.add(if (ok) "✓ Extensions re-enabled. Tasks load them on their next message." else "✗ Couldn't re-enable extensions.")
+                refreshInstalled()
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { Store.run(UiStore.runtime, action, spec) { l -> scope.launch { activeLog.add(l) } } }
+            }
+            val code = result.getOrElse { activeLog.add("error: ${it.message}"); 1 }
+            busySpec = null
+            if (code == 0) {
+                activeLog.add(if (action == "install") "✓ Installed. Tasks load it on their next message." else "✓ Removed.")
+                refreshInstalled()
+            } else if (code == Store.REJECTED) {
+                activeLog.add("✗ Not installed — this package stops pi from starting on this phone, so Saturn removed it again.")
+                refreshInstalled()
+            } else activeLog.add("✗ pi $action failed (exit $code)")
+        }
+    }
+
     suspend fun load(reset: Boolean) {
+        val seq = ++loadSeq
+        error = null
         if (filter == Store.Filter.INSTALLED) {
-            results.clear(); endReached = true
-            installed.filter { it.startsWith("npm:") }.map { it.removePrefix("npm:") }
-                .filter { it.contains(query, ignoreCase = true) }.forEach {
-                    results.add(Store.Pkg(it, "", "Installed", 0, emptyList(), ""))
-                }
+            loading = false; results.clear(); endReached = true; nextFrom = 0
+            installed.sorted().forEach { src ->
+                val isNpm = src.startsWith("npm:")
+                val name = if (isNpm) src.removePrefix("npm:") else src
+                if (!name.contains(query, ignoreCase = true)) return@forEach
+                val c = if (isNpm) compat[name] else null
+                results.add(Store.Pkg(name, c?.version.orEmpty(), c?.description ?: "Installed", c?.weekly ?: 0, emptyList(), "", source = src))
+            }
             return
         }
         if (filter == Store.Filter.WORKS) {
-            val list = withContext(Dispatchers.IO) { Store.works(ctx, query) }
-            results.clear(); results.addAll(list); endReached = true
+            loading = false
+            val worksList = withContext(Dispatchers.IO) { Store.works(ctx, query) }
+            if (seq != loadSeq) return
+            results.clear(); results.addAll(worksList); endReached = true; nextFrom = 0
             return
         }
-        loading = true; error = null
-        val from = if (reset) 0 else results.size
-        runCatching { withContext(Dispatchers.IO) { Store.search(query, filter, from) } }
-            .onSuccess { page -> if (reset) results.clear(); results.addAll(page.filter { p -> results.none { it.name == p.name } }); endReached = page.size < 30 }
-            .onFailure { error = "Couldn't reach the package registry (${it.message})" }
+        loading = true
+        val from = if (reset) 0 else nextFrom
+        val res = runCatching { withContext(Dispatchers.IO) { Store.search(query, filter, from) } }
+        res.onFailure { if (it is CancellationException) throw it }
+        if (seq != loadSeq) return
+        res.onSuccess { page ->
+            if (reset) results.clear()
+            results.addAll(page.filter { p -> results.none { it.name == p.name } })
+            nextFrom = from + page.size
+            endReached = page.size < 30
+        }.onFailure { error = "Couldn't reach the package registry (${it.message})" }
         loading = false
     }
 
-    // Debounced search on query/filter changes.
-    LaunchedEffect(query, filter) { delay(350); load(reset = true); list.scrollToItem(0) }
+    val installedKey = if (filter == Store.Filter.INSTALLED) installed else emptySet()
+    // Debounced search only while Extensions tab is active; switches/resets run immediately.
+    LaunchedEffect(tab, query, filter, installedKey, reloadTick) {
+        if (tab != 1) return@LaunchedEffect
+        if (query.isNotBlank() && filter != Store.Filter.INSTALLED && filter != Store.Filter.WORKS) delay(350)
+        load(reset = true)
+        list.scrollToItem(0)
+    }
     // Infinite scroll.
     val nearEnd by remember { derivedStateOf { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) > results.size - 6 } }
-    LaunchedEffect(nearEnd, results.size) { if (nearEnd && !loading && !endReached && results.isNotEmpty()) load(reset = false) }
+    LaunchedEffect(tab, nearEnd, results.size, filter) {
+        if (tab == 1 && nearEnd && !loading && !endReached && error == null && results.isNotEmpty()) load(reset = false)
+    }
 
     Column(Modifier.fillMaxSize().background(Ph.Ground).statusBarsPadding()) {
         Row(Modifier.padding(start = 6.dp, end = 16.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -158,7 +233,12 @@ fun StoreScreen(onBack: () -> Unit) {
 
         LazyColumn(state = list, modifier = Modifier.weight(1f), contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            error?.let { item { Text(it, style = Ph.body.copy(color = Ph.Red)) } }
+            error?.let {
+                item {
+                    Text("$it · Tap to retry", style = Ph.body.copy(color = Ph.Red),
+                        modifier = Modifier.clickable { scope.launch { load(reset = results.isEmpty()) } })
+                }
+            }
             if (filter == Store.Filter.WORKS && results.isNotEmpty()) item {
                 Text("Installed and loaded on a phone by Saturn${Store.compatTested.ifBlank { null }?.let { " · tested $it" } ?: ""}. More get added as they're tested.",
                     style = Ph.body.copy(fontSize = 12.5.sp, color = Ph.Muted))
@@ -167,8 +247,9 @@ fun StoreScreen(onBack: () -> Unit) {
                 Text(if (filter == Store.Filter.INSTALLED) "No packages installed yet." else "No packages found.",
                     style = Ph.body.copy(color = Ph.Muted))
             }
-            items(results, key = { it.name }) { p ->
-                PackageCard(p, installed = p.installSpec in installed, compat = compat[p.name], onOpen = { open = p })
+            items(results, key = { it.installSpec }) { p ->
+                PackageCard(p, installed = p.installSpec in installed, disabled = p.installSpec in disabled,
+                    compat = compat[p.name], onOpen = { open = p })
             }
         }
 
@@ -182,16 +263,21 @@ fun StoreScreen(onBack: () -> Unit) {
     }
 
     open?.let { p ->
-        PackageSheet(p, isInstalled = p.installSpec in installed, compat = compat[p.name], onDismiss = { open = null },
-            onChanged = {
-                UiStore.clearCommands() // refetched from pi so new skills/commands show in the / palette
-                scope.launch { installed = withContext(Dispatchers.IO) { Store.installed(UiStore.runtime) } }
-            })
+        PackageSheet(
+            p,
+            isInstalled = p.installSpec in installed,
+            isDisabled = p.installSpec in disabled,
+            compat = compat[p.name],
+            busySpec = busySpec,
+            log = if (logSpec == p.installSpec) activeLog else emptyList(),
+            onAction = { action -> runPackageAction(p, action) },
+            onDismiss = { open = null },
+        )
     }
 }
 
 @Composable
-private fun PackageCard(p: Store.Pkg, installed: Boolean, compat: Store.Compat?, onOpen: () -> Unit) {
+private fun PackageCard(p: Store.Pkg, installed: Boolean, disabled: Boolean, compat: Store.Compat?, onOpen: () -> Unit) {
     val ctx = LocalContext.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Ph.Surface)
@@ -202,7 +288,9 @@ private fun PackageCard(p: Store.Pkg, installed: Boolean, compat: Store.Compat?,
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(p.name, style = Ph.mono.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ph.Text),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (installed) Text("installed", style = Ph.monoSmall.copy(color = Ph.Green),
+            if (installed && disabled) Text("disabled", style = Ph.monoSmall.copy(color = Ph.Amber),
+                modifier = Modifier.border(1.dp, Ph.AmberLine, RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp))
+            else if (installed) Text("installed", style = Ph.monoSmall.copy(color = Ph.Green),
                 modifier = Modifier.border(1.dp, Color(0xFF2C4A38), RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp))
             else if (compat?.works == true) Text("✓ works", style = Ph.monoSmall.copy(color = Ph.Green),
                 modifier = Modifier.border(1.dp, Color(0xFF2C4A38), RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp))
@@ -232,41 +320,32 @@ private fun PackageCard(p: Store.Pkg, installed: Boolean, compat: Store.Compat?,
 
 /** Details + install/remove with live output. */
 @Composable
-private fun PackageSheet(p: Store.Pkg, isInstalled: Boolean, compat: Store.Compat?, onDismiss: () -> Unit, onChanged: () -> Unit) {
-    val scope = rememberCoroutineScope()
+private fun PackageSheet(
+    p: Store.Pkg,
+    isInstalled: Boolean,
+    isDisabled: Boolean,
+    compat: Store.Compat?,
+    busySpec: String?,
+    log: List<String>,
+    onAction: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val uri = LocalUriHandler.current
     var details by remember { mutableStateOf<Store.Details?>(null) }
     var image by remember { mutableStateOf<Bitmap?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
-    val log = remember { mutableStateListOf<String>() }
-    var busy by remember { mutableStateOf(false) }
-    var installedNow by remember { mutableStateOf(isInstalled) }
     var confirm by remember { mutableStateOf(false) }
+    val busy = busySpec != null
+    val busyHere = busySpec == p.installSpec
 
-    LaunchedEffect(p.name) {
+    LaunchedEffect(p.installSpec) {
+        if (!p.isNpm) {
+            details = Store.Details("", emptyList(), emptyList(), null, p.source?.takeIf { it.startsWith("https://") }, emptyList())
+            return@LaunchedEffect
+        }
         runCatching { withContext(Dispatchers.IO) { Store.details(p.name) } }
             .onSuccess { d -> details = d; d.imageUrl?.let { image = withContext(Dispatchers.IO) { Store.image(it) } } }
             .onFailure { failed = it.message }
-    }
-
-    fun run(action: String) {
-        busy = true; log.clear(); confirm = false
-        scope.launch {
-            val code = withContext(Dispatchers.IO) {
-                runCatching { Store.run(UiStore.runtime, action, p.installSpec) { l -> scope.launch { log.add(l) } } }
-                    .getOrElse { log.add("error: ${it.message}"); 1 }
-            }
-            busy = false
-            if (code == 0) {
-                installedNow = action == "install"
-                log.add(if (installedNow) "✓ Installed. Tasks load it on their next message." else "✓ Removed.")
-                onChanged()
-            } else if (code == Store.REJECTED) {
-                installedNow = false
-                log.add("✗ Not installed — this package stops pi from starting on this phone, so Saturn removed it again.")
-                onChanged()
-            } else log.add("✗ pi $action failed (exit $code)")
-        }
     }
 
     PhSheet(onDismiss) {
@@ -312,6 +391,15 @@ private fun PackageSheet(p: Store.Pkg, isInstalled: Boolean, compat: Store.Compa
                     modifier = Modifier.clickable { uri.openUri(r) }) }
             }
 
+            if (isInstalled && isDisabled) Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1A1610))
+                    .border(1.dp, Color(0xFF3A3222), RoundedCornerShape(12.dp)).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("Extensions disabled on Saturn", style = Ph.title.copy(fontSize = 13.sp, color = Ph.Amber))
+                Text("Saturn switched this package's extensions off because pi couldn't start with them.",
+                    style = Ph.monoSmall.copy(color = Color(0xFFD9C9A8)))
+            }
             // Actions
             if (confirm) Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Ph.Raised)
@@ -322,13 +410,15 @@ private fun PackageSheet(p: Store.Pkg, isInstalled: Boolean, compat: Store.Compa
                 Text("It can run code with access to your projects and files in this app. Only install packages you trust.",
                     style = Ph.body.copy(fontSize = 13.sp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SheetButton("Install", primary = true) { run("install") }
+                    SheetButton("Install", primary = true, enabled = !busy) { confirm = false; onAction("install") }
                     SheetButton("Cancel") { confirm = false }
                 }
             } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (installedNow) SheetButton(if (busy) "Removing…" else "Remove", danger = true, enabled = !busy) { run("remove") }
-                else SheetButton(if (busy) "Installing…" else "Install", primary = true, enabled = !busy) { confirm = true }
-                SheetButton("pi.dev") { uri.openUri(p.pageUrl) }
+                if (isInstalled) {
+                    if (isDisabled) SheetButton("Re-enable", primary = true, enabled = !busy) { onAction("enable") }
+                    SheetButton(if (busyHere) "Removing…" else "Remove", danger = true, enabled = !busy) { onAction("remove") }
+                } else SheetButton(if (busyHere) "Installing…" else "Install", primary = true, enabled = !busy) { confirm = true }
+                if (p.isNpm) SheetButton("pi.dev") { uri.openUri(p.pageUrl) }
             }
             if (log.isNotEmpty()) Text(log.takeLast(40).joinToString("\n"),
                 style = Ph.mono.copy(fontSize = 11.5.sp, color = Ph.TextSoft),

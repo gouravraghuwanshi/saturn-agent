@@ -24,6 +24,7 @@ object Store {
         val weeklyDownloads: Long,
         val keywords: List<String>,
         val updated: String,
+        val source: String? = null,
     ) {
         val kind: String get() = when {
             keywords.any { it.contains("theme") } -> "theme"
@@ -37,8 +38,9 @@ object Store {
          * desktop-only, so these packages can't work on a phone.
          */
         val desktopOnly: Boolean get() = isAcpBridge(name, description, keywords)
-        val installSpec get() = "npm:$name"
-        val pageUrl get() = "https://pi.dev/packages/$name"
+        val installSpec get() = source ?: "npm:$name"
+        val isNpm get() = installSpec.startsWith("npm:")
+        val pageUrl get() = if (isNpm) "https://pi.dev/packages/$name" else source.orEmpty()
     }
 
     data class Details(
@@ -60,8 +62,8 @@ object Store {
     }
 
     enum class Filter(val label: String, val query: String) {
-        ALL("all", ""), WORKS("✓ works on Saturn", ""), EXTENSIONS("extensions", "extension"), SKILLS("skills", "skill"),
-        THEMES("themes", "theme"), INSTALLED("installed", ""),
+        ALL("all", ""), WORKS("✓ works on Saturn", ""), EXTENSIONS("extensions", ",extension"), SKILLS("skills", ",skill"),
+        THEMES("themes", ",theme"), INSTALLED("installed", ""),
     }
 
     private const val REGISTRY = "https://registry.npmjs.org"
@@ -81,8 +83,8 @@ object Store {
         compatCache?.let { return it }
         val cached = File(ctx.filesDir, "compat.json")
         val bundled = ctx.assets.open("compat.json").bufferedReader().use { it.readText() }
-        // The downloaded copy, unless it's broken or older than the one in this version of the app.
-        val text = runCatching { cached.readText().takeIf { tested(it) >= tested(bundled) } }.getOrNull() ?: bundled
+        // The downloaded copy, unless it's broken or older than (or from the same day as) this version of the app.
+        val text = runCatching { cached.readText().takeIf { tested(it) > tested(bundled) } }.getOrNull() ?: bundled
         val map = runCatching { parseCompat(text) }.getOrElse { parseCompat(bundled) }
         compatCache = map
         // Refresh at most once a day, in the background; used from the next time the store opens.
@@ -120,7 +122,7 @@ object Store {
     )
 
     fun search(text: String, filter: Filter, from: Int = 0, size: Int = 30): List<Pkg> {
-        val q = listOf("keywords:pi-package", filter.query, text.trim()).filter { it.isNotBlank() }.joinToString(" ")
+        val q = listOf("keywords:pi-package${filter.query}", text.trim()).filter { it.isNotBlank() }.joinToString(" ")
         val url = "$REGISTRY/-/v1/search?text=${URLEncoder.encode(q, "UTF-8")}&size=$size&from=$from&popularity=1.0"
         val objects = JSONObject(get(url)).getJSONArray("objects")
         return (0 until objects.length()).map { i ->
@@ -138,9 +140,13 @@ object Store {
     }
 
     fun details(name: String): Details {
-        val doc = JSONObject(get("$REGISTRY/${name.replace("/", "%2F")}"))
-        val latest = doc.optJSONObject("dist-tags")?.optString("latest")
-        val v = latest?.let { doc.optJSONObject("versions")?.optJSONObject(it) } ?: JSONObject()
+        val encoded = name.replace("/", "%2F")
+        // Fetch `/latest` (~4 KB) instead of the full packument (which can be several MB of version history).
+        val v = JSONObject(get("$REGISTRY/$encoded/latest"))
+        val ver = v.optString("version")
+        val readme = listOf("README.md", "readme.md").firstNotNullOfOrNull { f ->
+            runCatching { get("https://unpkg.com/$name${if (ver.isNotBlank()) "@$ver" else ""}/$f", accept = "text/plain") }.getOrNull()
+        }?.ifBlank { null } ?: v.optString("description")
         val pi = v.optJSONObject("pi")
         val contents = buildList {
             for (k in listOf("extensions", "skills", "prompts", "themes")) {
@@ -152,7 +158,7 @@ object Store {
         val keywords = v.optJSONArray("keywords")?.strings().orEmpty().map { it.lowercase() }
         val forOmp = keywords.any { it == "omp" || it == "oh-my-pi" || it == "ohmypi" }
         return Details(
-            readme = doc.optString("readme").ifBlank { v.optString("description") }.take(20_000),
+            readme = readme.take(20_000),
             contents = contents,
             dependencies = deps,
             imageUrl = pi?.optString("image")?.takeIf { it.startsWith("https://") },
@@ -173,14 +179,49 @@ object Store {
         }
     }.getOrNull()
 
+    private fun normalizeSource(src: String) =
+        src.substringBeforeLast('@').let { s -> if (s == "npm:" || s.isEmpty()) src else s }
+
     /** Package sources pi has in ~/.pi/agent/settings.json, e.g. "npm:pi-web-access". */
     fun installed(rt: PiRuntime): Set<String> {
         val f = File(rt.home, ".pi/agent/settings.json")
         val arr = runCatching { JSONObject(f.readText()).optJSONArray("packages") }.getOrNull() ?: return emptySet()
         return (0 until arr.length()).mapNotNull { i ->
             when (val e = arr.get(i)) { is String -> e; is JSONObject -> e.optString("source"); else -> null }
-        }.map { it.substringBeforeLast('@').let { s -> if (s == "npm:" || s.isEmpty()) it else s } }.toSet()
+        }.filter { it.isNotBlank() }.map(::normalizeSource).toSet()
     }
+
+    /** Installed packages whose extensions were switched off (`"extensions": []` in settings.json). */
+    fun disabled(rt: PiRuntime): Set<String> {
+        val f = File(rt.home, ".pi/agent/settings.json")
+        val arr = runCatching { JSONObject(f.readText()).optJSONArray("packages") }.getOrNull() ?: return emptySet()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val off = o.optJSONArray("extensions")?.length() == 0
+            o.optString("source").takeIf { off && it.isNotBlank() }
+        }.map(::normalizeSource).toSet()
+    }
+
+    /** Re-enables a package's extensions after [disableExtensions] turned them off. */
+    fun enableExtensions(rt: PiRuntime, spec: String): Boolean = runCatching {
+        val file = File(rt.home, ".pi/agent/settings.json")
+        val json = JSONObject(file.readText())
+        val arr = json.optJSONArray("packages") ?: return false
+        var changed = false
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val src = o.optString("source")
+            if (normalizeSource(src) != spec && src != spec) continue
+            if (o.remove("extensions") == null) continue
+            arr.put(i, if (o.length() == 1) src else o)
+            changed = true
+        }
+        if (changed) {
+            file.writeText(json.toString(2))
+            TaskManager.restartIdle(); io.github.pimobile.ui.state.Control.restart()
+        }
+        changed
+    }.getOrDefault(false)
 
     /**
      * Runs `pi install|remove npm:<name>` and streams its output. Returns the
@@ -189,8 +230,9 @@ object Store {
      */
     /** [run] result when an install was rolled back because pi could no longer start. */
     const val REJECTED = 90
+    private val execLock = Any()
 
-    fun run(rt: PiRuntime, action: String, spec: String, onLine: (String) -> Unit): Int {
+    fun run(rt: PiRuntime, action: String, spec: String, onLine: (String) -> Unit): Int = synchronized(execLock) {
         val code = exec(rt, action, spec, onLine)
         if (code == 0 && action == "install") {
             onLine("Checking that pi still starts with it…")
@@ -201,11 +243,11 @@ object Store {
                 onLine("Removing it again…")
                 exec(rt, "remove", spec, onLine)
                 TaskManager.restartIdle(); io.github.pimobile.ui.state.Control.restart()
-                return REJECTED
+                return@synchronized REJECTED
             }
         }
         if (code == 0) { TaskManager.restartIdle(); io.github.pimobile.ui.state.Control.restart() }
-        return code
+        code
     }
 
     /**
@@ -214,6 +256,7 @@ object Store {
      * which would take down every task), or null when it answers.
      */
     fun startupError(rt: PiRuntime, timeoutMs: Long = 120_000): String? {
+        rt.projects.mkdirs()
         // With everything a coding chat loads, so a clash with any of Saturn's own tools shows up here too.
         val pb = ProcessBuilder(listOf(rt.node.path, rt.piCli.path, "--mode", "rpc", "--no-session") + rt.modeArgs(coding = true))
             .directory(rt.projects).redirectErrorStream(true)
@@ -302,12 +345,15 @@ object Store {
         return p.waitFor()
     }
 
-    private fun get(url: String): String = (URL(url).openConnection() as HttpURLConnection).run {
-        connectTimeout = 10_000; readTimeout = 20_000
-        setRequestProperty("Accept", "application/json")
-        if (responseCode !in 200..299) error("HTTP $responseCode")
-        inputStream.bufferedReader().readText()
-    }
+    private fun get(url: String, accept: String = "application/json"): String =
+        (URL(url).openConnection() as HttpURLConnection).run {
+            try {
+                connectTimeout = 10_000; readTimeout = 20_000
+                setRequestProperty("Accept", accept)
+                if (responseCode !in 200..299) error("HTTP $responseCode")
+                inputStream.bufferedReader().readText()
+            } finally { disconnect() }
+        }
 
     private fun JSONArray.strings() = (0 until length()).map { optString(it) }
 }

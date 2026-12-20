@@ -20,9 +20,16 @@ object Backup {
     /** Folders that are rebuilt or re-downloaded anyway; leaving them out keeps backups small. */
     private val SKIP_DIRS = setOf("node_modules", ".gradle", "build", ".cache", "__pycache__", ".venv", "venv", ".next", "target", ".npm", "tmp")
     private const val MAX_FILE = 40L * 1024 * 1024
+    /** Caps for restoring: a crafted backup must not OOM the app (zip bomb) or fill the disk. */
+    private const val MAX_RESTORE_TOTAL_BYTES = 512L * 1024 * 1024
+    private const val MAX_RESTORE_ENTRY_BYTES = 64L * 1024 * 1024
+    private const val MAX_RESTORE_META_BYTES = 8L * 1024 * 1024
     private val PREFS = listOf("ui", "device")
     /** Files that let someone act as you: only with "sign-ins and keys". */
-    private fun secret(rel: String) = rel == ".pi/agent/auth.json" || rel.startsWith(".ssh/") || rel.startsWith(".config/gh/")
+    private fun secret(rel: String) = rel == ".pi/agent/auth.json" || rel == ".pi/agent/mcp-auth.json" ||
+        rel.startsWith(".ssh/") || rel.startsWith(".config/gh/")
+    private val SECRET_NAME_RE = Regex("(?i)(authorization|api[-_]?key|token|secret|password|cookie)")
+    private const val MCP_CONFIG = ".pi/agent/mcp.json"
 
     class Options(val projects: Boolean, val signIns: Boolean)
     class Made(val files: Int, val bytes: Long, val chats: Int)
@@ -36,6 +43,12 @@ object Backup {
             fun text(name: String, s: String) { zip.putNextEntry(ZipEntry(name)); zip.write(s.toByteArray()); zip.closeEntry() }
             fun file(name: String, f: File) {
                 if (!f.isFile || f.length() > MAX_FILE) return
+                // Without "sign-ins and keys", never write bearer tokens into the archive.
+                if (!opt.signIns && name == "home/$MCP_CONFIG") {
+                    val stripped = runCatching { stripMcpSecrets(f.readText()) }.getOrNull()
+                    if (stripped != null) { text(name, stripped); files++; bytes += stripped.length }
+                    return
+                }
                 zip.putNextEntry(ZipEntry(name).apply { time = f.lastModified() })
                 f.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
@@ -73,23 +86,29 @@ object Backup {
         var files = 0
         var tasks: JSONArray? = null; var jobs: JSONArray? = null; var prefs: JSONObject? = null
         var checked = false
+        val budget = Budget()
         val ins = ctx.contentResolver.openInputStream(uri) ?: error("Couldn't read the file")
         ZipInputStream(ins.buffered()).use { zip ->
             while (true) {
                 val e = zip.nextEntry ?: break
                 val name = e.name
                 if (!checked) {
-                    if (name != "manifest.json" || runCatching { JSONObject(zip.readBytes().decodeToString()).optString("format") }.getOrNull() != FORMAT)
-                        error("This isn't a Saturn backup")
+                    if (name != "manifest.json") error("This isn't a Saturn backup")
+                    val text = runCatching { readBounded(zip, budget, MAX_RESTORE_META_BYTES).decodeToString() }.getOrNull()
+                    if (runCatching { JSONObject(text ?: "") }.getOrNull()?.optString("format") != FORMAT) error("This isn't a Saturn backup")
                     checked = true; continue
                 }
-                if (e.isDirectory || name.contains("..") || name.startsWith("/")) continue
+                // Absolute paths, drive-like prefixes and ".." are never legitimate backup entries.
+                if (e.isDirectory || name.contains("..") || name.contains('\\') || name.startsWith("/") || name.contains('\u0000')) continue
                 when {
-                    name == "app/tasks.json" -> tasks = runCatching { JSONArray(zip.readBytes().decodeToString()) }.getOrNull()
-                    name == "app/jobs.json" -> jobs = runCatching { JSONArray(zip.readBytes().decodeToString()) }.getOrNull()
-                    name == "prefs.json" -> prefs = runCatching { JSONObject(zip.readBytes().decodeToString()) }.getOrNull()
-                    name.startsWith("app/") -> write(File(ctx.filesDir, name.removePrefix("app/")), zip, e, keepExisting = name == "app/computers.json")
-                    name.startsWith("home/") -> write(File(rt.home, name.removePrefix("home/")), zip, e)
+                    name == "app/tasks.json" -> tasks = runCatching { JSONArray(readBounded(zip, budget, MAX_RESTORE_META_BYTES).decodeToString()) }.getOrNull()
+                    name == "app/jobs.json" -> jobs = runCatching { JSONArray(readBounded(zip, budget, MAX_RESTORE_META_BYTES).decodeToString()) }.getOrNull()
+                    name == "prefs.json" -> prefs = runCatching { JSONObject(readBounded(zip, budget, MAX_RESTORE_META_BYTES).decodeToString()) }.getOrNull()
+                    name.startsWith("app/") -> {
+                        val rel = name.removePrefix("app/")
+                        write(safeTarget(ctx.filesDir, rel), zip, e, budget, keepExisting = rel == "computers.json")
+                    }
+                    name.startsWith("home/") -> write(safeTarget(rt.home, name.removePrefix("home/")), zip, e, budget)
                     else -> continue
                 }
                 files++
@@ -104,14 +123,80 @@ object Backup {
         return Restored(chats, routines, files)
     }
 
-    /** Newer wins: a file already here is replaced only by a newer copy. */
-    private fun write(target: File, zip: ZipInputStream, e: ZipEntry, keepExisting: Boolean = false) {
+    /** Remaining bytes a restore may extract in total. */
+    private class Budget(var remaining: Long = MAX_RESTORE_TOTAL_BYTES)
+
+    /**
+     * Resolves [rel] under [root] and refuses anything that is a symlink or escapes [root].
+     * ~/storage/shared is a symlink to the phone's shared storage, so a backup entry such as
+     * home/storage/shared/… would otherwise let a crafted zip write outside the app's sandbox.
+     */
+    private fun safeTarget(root: File, rel: String): File {
+        require(rel.isNotEmpty() && !rel.startsWith("/") && !rel.contains("..")) { "Invalid backup entry: $rel" }
+        val rootCanon = root.canonicalFile
+        val target = File(rootCanon, rel)
+        var cur: File? = target.parentFile
+        while (cur != null && cur != rootCanon) {
+            if (java.nio.file.Files.isSymbolicLink(cur.toPath())) error("Refusing to restore through a symlink: ${cur.name}")
+            cur = cur.parentFile
+        }
+        if (java.nio.file.Files.isSymbolicLink(target.toPath())) error("Refusing to overwrite a symlink")
+        val targetCanon = target.canonicalFile
+        require(targetCanon.path.startsWith(rootCanon.path + File.separator)) { "Backup entry escapes its folder: $rel" }
+        return targetCanon
+    }
+
+    /** Copies [input] to [output], enforcing the per-entry and overall size caps. */
+    private fun copyBounded(input: java.io.InputStream, output: java.io.OutputStream, budget: Budget, entryCap: Long = MAX_RESTORE_ENTRY_BYTES): Long {
+        val buf = ByteArray(16 * 1024)
+        var written = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            written += n
+            budget.remaining -= n
+            if (written > entryCap || budget.remaining < 0) error("Backup exceeds the maximum allowed extracted size")
+            output.write(buf, 0, n)
+        }
+        return written
+    }
+
+    private fun readBounded(input: java.io.InputStream, budget: Budget, cap: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        copyBounded(input, out, budget, cap)
+        return out.toByteArray()
+    }
+
+    /** Newer wins: a file already here is replaced only by a newer copy. [target] is already validated. */
+    private fun write(target: File, zip: ZipInputStream, e: ZipEntry, budget: Budget, keepExisting: Boolean = false) {
         if (target.exists() && (keepExisting || (e.time > 0 && target.lastModified() >= e.time))) return
         target.parentFile?.mkdirs()
         val tmp = File(target.path + ".restoring")
-        tmp.outputStream().use { zip.copyTo(it) }
+        tmp.outputStream().use { copyBounded(zip, it, budget, MAX_FILE) }
         if (!tmp.renameTo(target)) { target.delete(); tmp.renameTo(target) }
         if (e.time > 0) target.setLastModified(e.time)
+    }
+
+    /** mcp.json with Authorization/API-key headers and secrets in env removed. */
+    private fun stripMcpSecrets(text: String): String {
+        val root = JSONObject(text)
+        val servers = root.optJSONObject("mcpServers")
+        if (servers != null) {
+            for (name in servers.keys().asSequence().toList()) {
+                val s = servers.optJSONObject(name) ?: continue
+                listOf("headers", "env").forEach { field ->
+                    val obj = s.optJSONObject(field) ?: return@forEach
+                    obj.keys().asSequence().toList().filter { SECRET_NAME_RE.containsMatchIn(it) }.forEach { obj.remove(it) }
+                    if (obj.length() == 0) s.remove(field)
+                }
+                // https://user:pass@host → https://host
+                val url = s.optString("url")
+                if (url.isNotBlank()) runCatching { java.net.URI(url).let { u ->
+                    if (u.userInfo != null) s.put("url", java.net.URI(u.scheme, null, u.host, u.port, u.path, u.query, u.fragment).toString())
+                } }
+            }
+        }
+        return root.toString(2)
     }
 
     /** Adds the backup's entries that aren't here yet (by id). Task numbers stay unique. Returns how many were added. */

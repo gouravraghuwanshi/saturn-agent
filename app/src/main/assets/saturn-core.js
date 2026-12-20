@@ -9,6 +9,10 @@ import { Type } from "typebox";
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
+import http from "node:http";
+import https from "node:https";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 
 const HOME = homedir();
 const MEMORY = join(HOME, ".saturn", "memory.md");
@@ -48,6 +52,159 @@ async function get(url, signal, init = {}) {
   const r = await fetch(url, { redirect: "follow", signal, ...init, headers: { "User-Agent": UA, "Accept-Language": "en", ...(init.headers || {}) } });
   if (!r.ok) throw new Error(`HTTP ${r.status} for ${url}`);
   return r;
+}
+
+// ---- web_fetch: public http(s) pages only (no loopback/LAN/metadata SSRF), bounded size and time.
+const FETCH_TIMEOUT_MS = 15000;
+const MAX_FETCH_BYTES = 2 * 1024 * 1024;
+
+function parseIPv6(ip) {
+  let s = String(ip).toLowerCase();
+  const v4 = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
+  if (v4) {
+    if (isIP(v4[2]) !== 4) return null;
+    const p = v4[2].split(".").map(Number);
+    s = v4[1] + ((p[0] << 8) | p[1]).toString(16) + ":" + ((p[2] << 8) | p[3]).toString(16);
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - head.length - tail.length;
+  if ((halves.length === 1 && head.length !== 8) || (halves.length === 2 && missing < 1)) return null;
+  const parts = halves.length === 2 ? [...head, ...Array(missing).fill("0"), ...tail] : head;
+  if (parts.length !== 8) return null;
+  const nums = [];
+  for (const part of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    nums.push(parseInt(part, 16));
+  }
+  return nums;
+}
+
+function ipv4FromPair(hi, lo) {
+  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+}
+
+function privateIPv4(a, b, c) {
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 192 && b === 88 && c === 99) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113);
+}
+
+function privateAddress(ip) {
+  const kind = isIP(ip);
+  if (kind === 4) {
+    const [a, b, c] = ip.split(".").map(Number);
+    return privateIPv4(a, b, c);
+  }
+  if (kind !== 6) return true;
+  const g = parseIPv6(ip);
+  if (!g) return true;
+  // IPv4-compatible (::a.b.c.d) and IPv4-mapped (::ffff:a.b.c.d): check the embedded IPv4.
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && (g[5] === 0 || g[5] === 0xffff)) {
+    return privateAddress(ipv4FromPair(g[6], g[7]));
+  }
+  // IPv4-translated (::ffff:0:a.b.c.d).
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) {
+    return privateAddress(ipv4FromPair(g[6], g[7]));
+  }
+  // NAT64 well-known prefix 64:ff9b::/96 carries an IPv4 address; the local-use /48 is never public.
+  if (g[0] === 0x0064 && g[1] === 0xff9b) {
+    if (g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return privateAddress(ipv4FromPair(g[6], g[7]));
+    return true;
+  }
+  // 6to4 (2002::/16) embeds an IPv4 address in the next two groups.
+  if (g[0] === 0x2002) return privateAddress(ipv4FromPair(g[1], g[2]));
+  // Teredo (2001::/32) tunnels IPv6 over UDP and is not a normal public unicast destination.
+  if (g[0] === 0x2001 && g[1] === 0) return true;
+  // Only global unicast 2000::/3 is allowed; this also rejects loopback, ULA, link-local and multicast.
+  if ((g[0] & 0xe000) !== 0x2000) return true;
+  // Special-purpose ranges inside 2000::/3: IETF protocol assignments (2001::/23),
+  // documentation (2001:db8::/32, 3fff::/20), and benchmarking (2001:2::/48, covered above).
+  if (g[0] === 0x2001 && (g[1] <= 0x01ff || g[1] === 0x0db8)) return true;
+  if (g[0] === 0x3fff && g[1] <= 0x0fff) return true;
+  return false;
+}
+
+function withAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Aborted"));
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason ?? new Error("Aborted"));
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener("abort", abort); resolve(value); },
+      (err) => { signal.removeEventListener("abort", abort); reject(err); },
+    );
+  });
+}
+
+async function resolvePublic(host, signal) {
+  const bare = host.replace(/^\[|\]$/g, "");
+  if (!bare || bare.includes("%")) throw new Error(`${host} is not a valid host`);
+  const family = isIP(bare);
+  const addrs = family
+    ? [{ address: bare, family }]
+    : await withAbort(lookup(bare, { all: true, verbatim: true }), signal);
+  if (!addrs.length || addrs.some((a) => privateAddress(a.address)))
+    throw new Error(`${host} is a local or private address; web_fetch only reads public pages`);
+  return addrs[0];
+}
+
+async function fetchPublic(rawUrl, signal) {
+  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let current = rawUrl;
+  for (let hop = 0; hop <= 5; hop++) {
+    if (combined.aborted) throw combined.reason ?? new Error("Aborted");
+    let u;
+    try { u = new URL(current); } catch { throw new Error(`Not a valid URL: ${current}`); }
+    if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("web_fetch needs an http(s) URL");
+    const pinned = await resolvePublic(u.hostname, combined);
+    const mod = u.protocol === "https:" ? https : http;
+    const { res, req } = await new Promise((ok, fail) => {
+      const req = mod.request(u, {
+        method: "GET", signal: combined,
+        // Pin the connection to the address we just checked (no DNS-rebinding to a private IP).
+        // Node's happy-eyeballs asks for all: true; honor both callback shapes.
+        lookup: (_h, opts, cb) => {
+          if (opts?.all) cb(null, [{ address: pinned.address, family: pinned.family }]);
+          else cb(null, pinned.address, pinned.family);
+        },
+        headers: { "User-Agent": UA, "Accept-Language": "en", "Accept-Encoding": "identity" },
+      }, (res) => ok({ res, req }));
+      req.on("error", fail);
+      req.end();
+    });
+    const status = res.statusCode || 0;
+    if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
+      res.resume();
+      req.destroy();
+      let next;
+      try { next = new URL(res.headers.location, u).toString(); } catch { throw new Error(`Bad redirect from ${current}`); }
+      current = next;
+      continue;
+    }
+    if (status < 200 || status >= 300) { res.resume(); req.destroy(); throw new Error(`HTTP ${status} for ${current}`); }
+    const chunks = []; let total = 0;
+    try {
+      for await (const chunk of res) {
+        total += chunk.length;
+        if (total > MAX_FETCH_BYTES) throw new Error(`Page is larger than ${MAX_FETCH_BYTES / 1024 / 1024} MB`);
+        chunks.push(chunk);
+      }
+    } finally { req.destroy(); }
+    return { url: current, status, headers: res.headers, body: Buffer.concat(chunks, total).toString("utf8") };
+  }
+  throw new Error("Too many redirects");
 }
 
 const QUICK = `## How hard to work: quick (the user's thinking level is low or medium)
@@ -218,11 +375,11 @@ export default function (pi) {
     }),
     async execute(_id, p, signal) {
       if (!/^https?:\/\//i.test(p.url)) throw new Error("web_fetch needs an http(s) URL");
-      const r = await get(p.url, signal);
-      const type = r.headers.get("content-type") || "";
+      const r = await fetchPublic(p.url, signal);
+      const type = String(r.headers["content-type"] || "");
       if (/pdf|image|audio|video|zip|octet-stream/.test(type))
         return text(`That URL is ${type}, not a web page. Download it with curl and read it with the right tool.`, { url: p.url, type });
-      const raw = await r.text();
+      const raw = r.body;
       const { title, body } = /html/.test(type) || /^\s*</.test(raw) ? htmlToText(raw) : { title: "", body: raw };
       const start = Math.max(0, p.offset ?? 0), LIMIT = 20000;
       const part = body.slice(start, start + LIMIT);

@@ -15,8 +15,8 @@ android {
         applicationId = (findProperty("appId") as String?) ?: "io.github.gouravraghuwanshi.saturn" // -PappId=… for the old dev install
         minSdk = 29
         targetSdk = 37
-        versionCode = 28
-        versionName = "1.2.7"
+        versionCode = 29
+        versionName = "1.2.8"
         // What's new (shown once after an update): this version's store changelog, so the notes are written once.
         val notes = rootProject.file("fastlane/metadata/android/en-US/changelogs/$versionCode.txt").takeIf { it.exists() }?.readText()?.trim().orEmpty()
         buildConfigField("String", "WHATS_NEW", "\"" + notes.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"")

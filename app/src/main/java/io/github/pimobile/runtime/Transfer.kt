@@ -17,6 +17,11 @@ import java.util.zip.ZipOutputStream
  */
 object Transfer {
     private const val FORMAT = "saturn-tasks"
+    private const val MAX_IMPORT_BYTES = 512L * 1024 * 1024
+    private const val MAX_SESSION_BYTES = 64L * 1024 * 1024
+    private const val MAX_MANIFEST_BYTES = 8L * 1024 * 1024
+    /** Session ids become part of a file name under ~/.pi/agent/sessions. */
+    private val SAFE_SESSION_ID = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
     private fun sessionsRoot(ctx: Context) = File(PiRuntime.get(ctx).home, ".pi/agent/sessions")
 
@@ -54,26 +59,32 @@ object Transfer {
 
     /** Imports a Saturn export (.zip) or a single pi session (.jsonl) as task cards. */
     fun import(ctx: Context, uri: Uri): Imported {
-        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Couldn't read the file")
+        // Everything read from the file counts against one budget, so a zip bomb can't OOM the app.
+        val input = ctx.contentResolver.openInputStream(uri)?.use { it.readBounded(MAX_IMPORT_BYTES) } ?: error("Couldn't read the file")
+        val remaining = longArrayOf(MAX_IMPORT_BYTES - input.size)
         val sessions = mutableMapOf<String, ByteArray>() // file name → content
         var manifest: JSONArray? = null
-        if (bytes.size > 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
-            ZipInputStream(bytes.inputStream()).use { zip ->
+        if (input.size > 4 && input[0] == 'P'.code.toByte() && input[1] == 'K'.code.toByte()) {
+            var entries = 0
+            ZipInputStream(input.inputStream()).use { zip ->
                 while (true) {
                     val e = zip.nextEntry ?: break
+                    if (++entries > 5000) error("This file has too many entries")
                     val name = e.name.substringAfterLast('/')
                     when {
                         e.isDirectory -> {}
-                        e.name == "manifest.json" -> manifest = JSONObject(zip.readBytes().decodeToString()).optJSONArray("tasks")
-                        name.endsWith(".jsonl") -> sessions[name] = zip.readBytes()
+                        e.name == "manifest.json" -> manifest = JSONObject(zip.readEntry(MAX_MANIFEST_BYTES, remaining).decodeToString()).optJSONArray("tasks")
+                        name.endsWith(".jsonl") -> sessions[name] = zip.readEntry(MAX_SESSION_BYTES, remaining)
                     }
                 }
             }
-        } else sessions["imported.jsonl"] = bytes
+        } else sessions["imported.jsonl"] = input
         if (sessions.isEmpty()) error("No sessions found in this file")
 
         val meta = (0 until (manifest?.length() ?: 0)).map { manifest!!.getJSONObject(it) }.associateBy { it.optString("file") }
         val rt = PiRuntime.get(ctx)
+        val projectsCanon = rt.projects.canonicalFile
+        val sessionsCanon = sessionsRoot(ctx).canonicalFile
         val added = mutableListOf<TaskManager.Task>()
         var skipped = 0
         for ((name, content) in sessions) {
@@ -81,23 +92,58 @@ object Transfer {
             val header = lines.firstOrNull()?.let { runCatching { JSONObject(it) }.getOrNull() }
             if (header?.optString("type") != "session") { skipped++; continue }
             val id = header.optString("id")
-            if (id.isBlank() || TaskManager.tasks.any { it.sessionId == id }) { skipped++; continue } // already here
-            // Sessions from another device point at folders that don't exist here.
+            // Already here, or not a safe session id (it becomes part of the file name).
+            if (!SAFE_SESSION_ID.matches(id) || id.contains("..") || TaskManager.tasks.any { it.sessionId == id }) { skipped++; continue }
+            // Sessions from another device point at folders that don't exist here; only folders under
+            // ~/projects are allowed (never arbitrary paths like shared_prefs).
             val m = meta[name]
-            val cwd = File(header.optString("cwd")).takeIf { it.isDirectory }
-                ?: File(rt.projects, File(header.optString("cwd")).name).takeIf { it.isDirectory }
-                ?: rt.projects
+            val requested = File(header.optString("cwd")).let { runCatching { it.canonicalFile }.getOrNull() }
+            val cwd = when {
+                requested != null && requested.isDirectory &&
+                    (requested == projectsCanon || requested.path.startsWith(projectsCanon.path + File.separator)) -> requested
+                else -> File(projectsCanon, File(header.optString("cwd")).name).let { runCatching { it.canonicalFile }.getOrNull() }
+                    ?.takeIf { it.isDirectory && it.parentFile == projectsCanon } ?: projectsCanon
+            }
             header.put("cwd", cwd.path)
-            val fileName = if (name.endsWith("_$id.jsonl")) name
-                else java.text.SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss-SSS'Z'", java.util.Locale.US)
+            val safeName = name.takeIf { it.endsWith("_$id.jsonl") && !it.contains("..") && !it.startsWith(".") }
+            val fileName = safeName ?: java.text.SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss-SSS'Z'", java.util.Locale.US)
                     .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date()) + "_$id.jsonl"
-            val dest = File(sessionsRoot(ctx), dirFor(cwd.path) + "/" + fileName)
+            val dest = File(sessionsCanon, dirFor(cwd.path) + "/" + fileName).canonicalFile
+            require(dest.path.startsWith(sessionsCanon.path + File.separator)) { "Invalid session path" }
             dest.parentFile?.mkdirs()
             dest.writeText((listOf(header.toString()) + lines.drop(1)).joinToString("\n", postfix = "\n"))
             val title = m?.optString("title")?.takeIf { it.isNotBlank() } ?: titleOf(lines) ?: "Imported session"
             added += TaskManager.adopt(id, title, cwd).also { if (m?.optBoolean("archived") == true) TaskManager.setArchived(it, true) }
         }
         return Imported(added, skipped)
+    }
+
+    /** Reads at most [cap] bytes, throwing if the stream is larger. */
+    private fun java.io.InputStream.readBounded(cap: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = read(buf); if (n < 0) break
+            total += n
+            if (total > cap) error("This file is too large to import")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    /** Reads the current zip entry, charging it to the shared [remaining] budget and the per-entry [cap]. */
+    private fun ZipInputStream.readEntry(cap: Long, remaining: LongArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = read(buf); if (n < 0) break
+            total += n; remaining[0] -= n
+            if (total > cap || remaining[0] < 0) error("This file is too large to import")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun titleOf(lines: List<String>): String? {

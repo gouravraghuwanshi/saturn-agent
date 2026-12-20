@@ -110,6 +110,7 @@ internal object Extras {
             Device.startActivityPublic(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + app.packageName)))
             return "Android needs the user to allow Saturn to install apps first: the settings screen is open. Run saturn-install again after."
         }
+        if (!Device.canShare(apk)) throw Fail("Saturn won't install private app files: ${apk.name}")
         val uri = uriFor(apk)
         Device.startActivityPublic(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))

@@ -388,7 +388,7 @@ fun TaskScreen(t: TaskUi, shared: SharedTransitionScope, visibility: AnimatedVis
         LaunchedEffect(r) {
             t.responses.remove("export_html")
             val f = java.io.File(r.optString("path").ifBlank { java.io.File(ctx.cacheDir, "exports/task-${t.task.number}.html").path })
-            if (f.exists()) {
+            if (f.exists() && io.github.pimobile.device.Device.canShare(f)) {
                 val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
                 ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND)
                     .setType("text/html").putExtra(android.content.Intent.EXTRA_STREAM, uri)
@@ -1306,6 +1306,7 @@ private fun UserMessage(t: TaskUi, item: Item.User) {
                     FileChip(java.io.File(path).name, onClick = {
                         runCatching {
                             val f = java.io.File(path)
+                            if (!io.github.pimobile.device.Device.canShare(f)) error("private file")
                             val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", f)
                             val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
                             context.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_VIEW)

@@ -140,6 +140,15 @@ object GitHub {
 object Computers {
     data class Host(val alias: String, val user: String, val host: String, val port: Int)
 
+    // Anything written into ~/.ssh/config must stay on its own line: a newline in user/host would
+    // smuggle in directives such as ProxyCommand or LocalCommand (arbitrary code on the next ssh).
+    private val ALIAS_RE = Regex("^[a-z0-9][a-z0-9_-]*$")
+    private val USER_RE = Regex("^[A-Za-z0-9._-]+$")
+    private val HOST_RE = Regex("^[A-Za-z0-9._:\\[\\]-]+$")
+    private fun valid(h: Host) = ALIAS_RE.matches(h.alias) && USER_RE.matches(h.user) &&
+        HOST_RE.matches(h.host) && !h.host.startsWith("-") && h.host.none { it == '\n' || it == '\r' } &&
+        h.port in 1..65535
+
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private val rt get() = PiRuntime.get(Tools.app)
@@ -175,10 +184,14 @@ object Computers {
     fun add(alias: String, target: String, port: Int): String? {
         val a = alias.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "-").trim('-')
         if (a.isEmpty()) return "Give it a short name, like laptop"
-        val (u, h) = target.trim().let { if ('@' in it) it.substringBefore('@') to it.substringAfter('@') else "" to it }
+        if (port !in 1..65535) return "Port must be between 1 and 65535"
+        val (u, h) = target.trim().let { if ('@' in it) it.substringBefore('@').trim() to it.substringAfter('@').trim() else "" to it }
         if (u.isBlank() || h.isBlank()) return "Use the form user@address, like me@192.168.1.10"
+        if (!USER_RE.matches(u) || !HOST_RE.matches(h) || h.startsWith("-")) return "Invalid user@address (letters, digits, . _ - only)"
         if (hosts.any { it.alias == a }) return "There's already a computer called $a"
-        save(hosts + Host(a, u, h, port))
+        val host = Host(a, u, h, port)
+        if (!valid(host)) return "Invalid computer details"
+        save(hosts + host)
         return null
     }
 
@@ -196,7 +209,7 @@ object Computers {
         val home = rt.home.path
         val text = buildString {
             appendLine("# Written by Saturn from Settings → Your computers. Edits here are replaced.")
-            hosts.forEach { h ->
+            hosts.filter(::valid).forEach { h ->
                 appendLine("Host ${h.alias}")
                 appendLine("  HostName ${h.host}"); appendLine("  User ${h.user}"); appendLine("  Port ${h.port}")
             }

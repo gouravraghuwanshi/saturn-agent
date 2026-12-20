@@ -72,10 +72,11 @@ object BrowserBridge {
                 respond(out, 200, JSONObject().put("ws", "/$token/devtools/page/$target").toString())
             }
             // xdg-open / termux-open-url shims: open a link in the user's browser.
+            // Only web/contact links: intent:, file:, javascript: and content: could reach other apps or local files.
             rest.startsWith("/app/open") -> {
                 val url = body(req, input).trim()
-                if (!Regex("^(https?|mailto|tel|market|intent):.+", RegexOption.IGNORE_CASE).matches(url))
-                    return respond(out, 400, """{"error":"only http(s)/mailto/tel links"}""")
+                if (!Regex("^(https?|mailto|tel|market):[^\\s]+$", RegexOption.IGNORE_CASE).matches(url))
+                    return respond(out, 400, """{"error":"only http(s)/mailto/tel/market links"}""")
                 val ok = runCatching { AppLinks.open(url) }.isSuccess
                 respond(out, if (ok) 200 else 500, "{}")
             }

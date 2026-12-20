@@ -252,6 +252,10 @@ internal fun ArtifactViewer(f: File, onClose: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     LaunchedEffect(confirmDelete) { if (confirmDelete) { delay(3000); confirmDelete = false } }
     fun send(action: String) {
+        if (!io.github.pimobile.device.Device.canShare(f)) {
+            android.widget.Toast.makeText(ctx, "Saturn won't share private files", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         val uri = uriOf(ctx, f)
         val i = Intent(action).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (action == Intent.ACTION_SEND) i.setType(mime(f)).putExtra(Intent.EXTRA_STREAM, uri) else i.setDataAndType(uri, mime(f))

@@ -81,14 +81,13 @@ object Updater {
         checking = true; if (force) error = null
         io.execute {
             val result = runCatching {
-                val conn = (URL(API).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10_000; readTimeout = 15_000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "Saturn-updater")
-                }
-                if (conn.responseCode != 200) throw IOException("GitHub answered ${conn.responseCode}")
-                val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                parse(json)?.takeIf { newer(it.version, current) } to json
+                val conn = openRelease(API, 10_000, 15_000)
+                try {
+                    conn.setRequestProperty("Accept", "application/vnd.github+json")
+                    if (conn.responseCode != 200) throw IOException("GitHub answered ${conn.responseCode}")
+                    val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    parse(json)?.takeIf { newer(it.version, current) } to json
+                } finally { conn.disconnect() }
             }
             main.post {
                 checking = false
@@ -106,7 +105,44 @@ object Updater {
         val assets = json.optJSONArray("assets") ?: return null
         val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
             .firstOrNull { it.optString("name").endsWith(".apk") } ?: return null
-        return Release(tag, json.optString("body"), apk.optString("browser_download_url"), apk.optLong("size"), json.optString("html_url"))
+        val apkUrl = apk.optString("browser_download_url")
+        if (!isReleaseUrl(apkUrl)) return null
+        val page = json.optString("html_url").takeIf { isReleaseUrl(it) } ?: "https://github.com/gouravraghuwanshi/saturn-agent/releases"
+        return Release(tag, json.optString("body"), apkUrl, apk.optLong("size"), page)
+    }
+
+    /** Update metadata and APKs may only come from GitHub over https. */
+    private fun isReleaseUrl(url: String): Boolean {
+        val u = runCatching { URL(url) }.getOrNull() ?: return false
+        return u.protocol == "https" && isReleaseHost(u.host)
+    }
+
+    private fun isReleaseHost(host: String?): Boolean {
+        val h = host?.lowercase() ?: return false
+        return h == "github.com" || h == "api.github.com" || h == "objects.githubusercontent.com" ||
+            h == "release-assets.githubusercontent.com" || h.endsWith(".githubusercontent.com") ||
+            h.endsWith(".github.com")
+    }
+
+    /** Opens [url] over https, following redirects by hand so every hop is checked (never to plain http). */
+    private fun openRelease(url: String, timeoutMs: Int, readMs: Int): HttpURLConnection {
+        var current = url
+        repeat(6) {
+            val u = URL(current)
+            if (!isReleaseUrl(current)) throw IOException("Refusing to download an update from ${u.host}")
+            val conn = u.openConnection() as HttpURLConnection
+            conn.connectTimeout = timeoutMs; conn.readTimeout = readMs; conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", "Saturn-updater")
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location") ?: throw IOException("Redirect without a destination")
+                conn.disconnect()
+                current = URL(u, loc).toString()
+                return@repeat
+            }
+            return conn
+        }
+        throw IOException("Too many redirects")
     }
 
     /** "0.5.10" > "0.5.9". */
@@ -140,21 +176,21 @@ object Updater {
                 dir.mkdirs()
                 val file = File(dir, "saturn-${rel.version}.apk")
                 val tmp = File(dir, "download.part")
-                val conn = (URL(rel.apkUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000; readTimeout = 30_000; instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "Saturn-updater")
-                }
-                if (conn.responseCode != 200) throw IOException("download failed (HTTP ${conn.responseCode})")
-                val total = conn.contentLengthLong.takeIf { it > 0 } ?: rel.size
-                var got = 0L; var last = 0L
-                conn.inputStream.use { input -> tmp.outputStream().use { out ->
-                    val buf = ByteArray(128 * 1024)
-                    while (true) {
-                        val n = input.read(buf); if (n < 0) break
-                        out.write(buf, 0, n); got += n
-                        if (total > 0 && got - last > 512 * 1024) { last = got; val p = got.toFloat() / total; main.post { progress = p } }
-                    }
-                } }
+                val conn = openRelease(rel.apkUrl, 15_000, 30_000)
+                try {
+                    if (conn.responseCode != 200) throw IOException("download failed (HTTP ${conn.responseCode})")
+                    val total = conn.contentLengthLong.takeIf { it > 0 } ?: rel.size
+                    var got = 0L; var last = 0L
+                    conn.inputStream.use { input -> tmp.outputStream().use { out ->
+                        val buf = ByteArray(128 * 1024)
+                        while (true) {
+                            val n = input.read(buf); if (n < 0) break
+                            out.write(buf, 0, n); got += n
+                            if (total > 0 && got > total + 1024 * 1024) throw IOException("download is larger than announced")
+                            if (total > 0 && got - last > 512 * 1024) { last = got; val p = got.toFloat() / total; main.post { progress = p } }
+                        }
+                    } }
+                } finally { conn.disconnect() }
                 if (!tmp.renameTo(file)) throw IOException("couldn't save the download")
                 verify(file)
                 main.post { progress = null; installing = true }
@@ -174,12 +210,18 @@ object Updater {
         if (theirs.packageName != app.packageName) throw IOException("the download isn't Saturn")
         val mine = pm.getPackageInfo(app.packageName, flags)
         if (theirs.longVersionCode <= mine.longVersionCode) throw IOException("the download isn't newer than this Saturn")
-        fun certs(info: android.content.pm.PackageInfo) = info.signingInfo?.let { s ->
-            (if (s.hasMultipleSigners()) s.apkContentsSigners else s.signingCertificateHistory)
-                ?.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) } }
+        fun sha(c: android.content.pm.Signature) = MessageDigest.getInstance("SHA-256").digest(c.toByteArray()).joinToString("") { b -> "%02x".format(b) }
+        // Current signers only (not any historical key); for the archive, the APK's actual signers.
+        fun current(info: android.content.pm.PackageInfo) = info.signingInfo?.let { s ->
+            (if (s.hasMultipleSigners()) s.apkContentsSigners else s.signingCertificateHistory?.takeLast(1)?.toTypedArray())
+                ?.map(::sha)
         }.orEmpty().toSet()
-        val a = certs(theirs); val b = certs(mine)
-        if (a.isEmpty() || a.intersect(b).isEmpty()) throw IOException("the download isn't signed by Saturn's key, so it wasn't installed")
+        fun known(info: android.content.pm.PackageInfo) = info.signingInfo?.let { s ->
+            ((s.apkContentsSigners?.toList() ?: emptyList()) + (s.signingCertificateHistory?.toList() ?: emptyList())).map(::sha)
+        }.orEmpty().toSet()
+        val a = current(theirs); val b = current(mine)
+        if (a.isEmpty() || b.isEmpty() || a != b || !known(mine).containsAll(a))
+            throw IOException("the download isn't signed by Saturn's key, so it wasn't installed")
     }
 
     private fun install(apk: File) {

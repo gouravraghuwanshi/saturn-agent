@@ -106,7 +106,13 @@ object Connectors {
         val n = name.trim().lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-')
         if (n.isEmpty()) return "Give it a name"
         val u = url.trim()
-        if (!u.startsWith("https://") && !u.startsWith("http://")) return "The address should start with https://"
+        val uri = runCatching { java.net.URI(u) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        val host = uri?.host?.lowercase().orEmpty()
+        if (host.isBlank()) return "The address should start with https://"
+        // Bearer tokens and OAuth flows go to this server: plain http is only allowed on the phone itself or the local network.
+        if (scheme != "https" && !(scheme == "http" && isLocal(host)))
+            return "Use an https:// address (http:// only for a server on your own network)"
         val json = read()
         val all = json.optJSONObject("mcpServers") ?: JSONObject().also { json.put("mcpServers", it) }
         val entry = JSONObject().put("url", u)
@@ -120,6 +126,17 @@ object Connectors {
         write(json)
         changed()
         return null
+    }
+
+    /** Loopback, private LAN literals and local names; never a public host. */
+    private fun isLocal(host: String): Boolean {
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]") return true
+        if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".localhost")) return true
+        val parts = host.split('.').takeIf { it.size == 4 } ?: return false
+        val nums = parts.map { it.toIntOrNull() ?: return false }
+        if (nums.any { it !in 0..255 }) return false
+        return nums[0] == 10 || (nums[0] == 127) || (nums[0] == 172 && nums[1] in 16..31) ||
+            (nums[0] == 192 && nums[1] == 168) || (nums[0] == 169 && nums[1] == 254)
     }
 
     fun setEnabled(name: String, on: Boolean) {

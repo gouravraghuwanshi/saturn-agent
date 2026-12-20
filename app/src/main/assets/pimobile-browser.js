@@ -3,9 +3,67 @@
 // Chrome DevTools Protocol through the app's token-protected local bridge.
 // Installed by the app into ~/.pi/agent/extensions/ (overwritten on each start).
 import { Type } from "typebox";
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve, relative, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const BASE = process.env.PIMOBILE_BROWSER_URL;   // http://127.0.0.1:<port>/<token>
 const TASK = process.env.PIMOBILE_TASK_ID;
+const HOME = (() => {
+  try {
+    const h = resolve(process.env.HOME || homedir());
+    try { return realpathSync(h); } catch { return h; }
+  } catch { return null; }
+})();
+
+// Only http(s), about:blank, and local files inside Saturn's home (artifacts the agent made itself).
+// Blocks javascript:, data:, content:, intent:, secret dotfiles and symlinks escaping ~.
+function browserUrl(raw) {
+  const url = String(raw ?? "").trim();
+  if (!url) throw new Error("browser_navigate needs a URL");
+  const m = /^([a-z][a-z0-9+.-]*):/i.exec(url);
+  // "localhost:3000" or "example.com:8080/x": host:port, not a scheme.
+  if (!m || (!/^(https?|about|file)$/i.test(m[1]) && /^[^\s/:]+:\d+(\/|$)/.test(url))) {
+    const host = url.replace(/^\/\//, "");
+    const guess = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\])/i;
+    const prefixed = `${guess.test(host) ? "http" : "https"}://${host}`;
+    let u;
+    try { u = new URL(prefixed); } catch { throw new Error("browser_navigate needs a valid URL"); }
+    if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("browser_navigate needs an http(s) URL");
+    return u.toString();
+  }
+  const scheme = m[1].toLowerCase();
+  if (scheme === "http" || scheme === "https") {
+    try {
+      const u = new URL(url);
+      if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("bad scheme");
+      return u.toString();
+    } catch { throw new Error("browser_navigate needs a valid http(s) URL"); }
+  }
+  if (scheme === "about") {
+    if (url.toLowerCase() === "about:blank") return "about:blank";
+    throw new Error("browser_navigate only allows about:blank as an about: URL");
+  }
+  if (scheme !== "file") throw new Error(`browser_navigate does not allow ${scheme}: URLs`);
+  let u;
+  try { u = new URL(url); } catch { throw new Error("browser_navigate needs a valid file:// URL"); }
+  if (u.hostname && u.hostname !== "localhost") throw new Error("browser_navigate can only open local files");
+  if (!HOME) throw new Error("browser_navigate can only open local files inside Saturn's home folder");
+  let decoded;
+  try { decoded = decodeURIComponent(u.pathname); } catch { throw new Error("browser_navigate needs a valid file path"); }
+  const abs = resolve("/", decoded);
+  let real;
+  try { real = realpathSync(abs); } catch { throw new Error("browser_navigate can only open files that exist"); }
+  const rel = relative(HOME, real);
+  if (!rel || rel.startsWith("..") || rel.startsWith(sep))
+    throw new Error("browser_navigate can only open local files inside Saturn's home folder");
+  const parts = rel.split(sep);
+  const SECRET_DIRS = new Set([".ssh", ".pi", ".config", ".saturn", ".gnupg", ".gnupg2", ".android", ".npm", ".pki"]);
+  if (parts.some((p) => p.startsWith(".") || SECRET_DIRS.has(p)))
+    throw new Error("browser_navigate won't open hidden or private files");
+  return pathToFileURL(real).toString();
+}
 
 let conn = null; // { ws, nextId, pending, waiters }
 
@@ -156,8 +214,9 @@ export default function (pi) {
     ],
     parameters: Type.Object({ url: Type.String({ description: "Absolute URL, e.g. https://example.com" }) }),
     async run({ url }) {
+      const target = browserUrl(url);
       const loaded = waitFor("Page.loadEventFired", 20000);
-      const r = await send("Page.navigate", { url: /^[a-z]+:/i.test(url) ? url : `https://${url}` });
+      const r = await send("Page.navigate", { url: target });
       if (r.errorText) throw new Error(r.errorText);
       await loaded; await settle();
       return text(await evaluate(SNAPSHOT));

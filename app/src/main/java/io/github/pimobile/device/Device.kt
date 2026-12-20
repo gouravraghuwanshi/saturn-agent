@@ -87,7 +87,12 @@ object Device {
         val cwd = File(argv.getOrElse(0) { "/" })
         val artifacts = argv.getOrNull(1)?.takeIf { it.isNotBlank() }?.let(::File)
         val a = Args(argv.drop(2), FLAGS[cmd] ?: emptySet())
-        fun path(p: String) = (if (p.startsWith("/")) File(p) else File(cwd, p)).absoluteFile
+        fun path(p: String): File {
+            val f = runCatching { (if (p.startsWith("/")) File(p) else File(cwd, p)).canonicalFile }
+                .getOrElse { throw Fail("Bad path: $p") }
+            if (!inJail(f)) throw Fail("Saturn can only use files in its home folder, its cache, or on the phone's storage: $p")
+            return f
+        }
         return when (cmd) {
             "termux-torch" -> torch(a.positional.firstOrNull() ?: throw Fail("usage: termux-torch on|off"))
             "termux-battery-status" -> battery()
@@ -112,8 +117,12 @@ object Device {
             "termux-sms-send" -> sms(a.opt("n") ?: throw Fail("usage: termux-sms-send -n <number> <text>"), a.positional.joinToString(" "))
             "termux-share" -> a.opt("text")?.let(::shareText) ?: share(a.positional.firstOrNull()?.let(::path), a.opt("c"), a.opt("a") ?: "send")
             "termux-open" -> a.positional.firstOrNull()?.let { t ->
-                if (Regex("^[a-z][a-z0-9+.-]*:.+", RegexOption.IGNORE_CASE).matches(t) && !t.startsWith("file:")) openUrl(t)
-                else share(path(t.removePrefix("file://")), a.opt("content-type"), if (a.flag("send")) "send" else "view")
+                val scheme = Regex("^([a-z][a-z0-9+.-]*):", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.lowercase()
+                if (scheme != null && scheme != "file") openUrl(t)
+                else {
+                    val raw = if (scheme == "file") t.replaceFirst(Regex("^file:(//)?", RegexOption.IGNORE_CASE), "") else t
+                    share(path(raw), a.opt("content-type"), if (a.flag("send")) "send" else "view")
+                }
             } ?: throw Fail("usage: termux-open <file|url> [--send] [--content-type type]")
             "termux-setup-storage" -> Extras.setupStorage()
             "saturn-allow-network" -> allowNetwork()
@@ -453,6 +462,7 @@ object Device {
             throw Fail("usage: termux-share <file>  (or pipe text: echo hi | termux-share)")
         } else {
             if (!file.isFile) throw Fail("No such file: $file")
+            if (!canShare(file)) throw Fail("Saturn won't share private app files (keys, sign-ins, settings): ${file.name}")
             val uri = runCatching { FileProvider.getUriForFile(app, app.packageName + ".files", file) }
                 .getOrElse { throw Fail("Saturn can only open or share files in its home folder, or on the phone's storage after termux-setup-storage") }
             val mime = type ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
@@ -464,8 +474,44 @@ object Device {
     }
 
     private fun openUrl(url: String): String {
-        runCatching { io.github.pimobile.browser.AppLinks.open(url) }.onFailure { throw Fail("Couldn't open $url: ${it.message}") }
+        val link = url.trim()
+        if (!OPEN_SCHEMES.matches(link)) throw Fail("Can only open http(s), mailto:, tel: or market: links: $url")
+        runCatching { io.github.pimobile.browser.AppLinks.open(link) }.onFailure { throw Fail("Couldn't open $url: ${it.message}") }
         return ""
+    }
+
+    private val OPEN_SCHEMES = Regex("^(https?|mailto|tel|market):\\S+$", RegexOption.IGNORE_CASE)
+
+    private fun homeDir() = io.github.pimobile.runtime.PiRuntime.get(app).home.canonicalFile
+    private fun externalDir() = runCatching { android.os.Environment.getExternalStorageDirectory().canonicalFile }.getOrNull()
+
+    private val SECRET_DIRS = setOf(".ssh", ".pi", ".config", ".saturn", ".gnupg", ".android", ".npm", ".gnupg2", ".pki")
+
+    /** Canonical paths touchable by device commands: ~ (without its hidden/secret folders), app cache, shared storage. */
+    private fun inJail(f: File): Boolean {
+        val c = runCatching { f.canonicalFile }.getOrNull() ?: return false
+        val home = homeDir()
+        if (c.path == home.path) return true
+        if (c.path.startsWith(home.path + File.separator)) {
+            val parts = c.relativeTo(home).invariantSeparatorsPath.split('/')
+            return parts.none { it.startsWith(".") || it in SECRET_DIRS }
+        }
+        if (c.path.startsWith(app.cacheDir.canonicalFile.path + File.separator)) return true
+        val ext = externalDir()
+        return ext != null && c.path.startsWith(ext.path + File.separator)
+    }
+
+    /**
+     * Whether [f] may be handed to another app through Saturn's FileProvider: only regular files in
+     * ~/projects, ~/artifacts, shared storage or Saturn's exports — never keys, auth.json, mcp config, etc.
+     */
+    fun canShare(f: File): Boolean {
+        val c = runCatching { f.canonicalFile }.getOrNull() ?: return false
+        if (!c.isFile) return false
+        val exports = File(app.cacheDir, "exports").canonicalFile
+        if (c.path.startsWith(exports.path + File.separator)) return true
+        // Files directly in ~/storage are symlinks out to shared storage; those resolve inside shared storage.
+        return inJail(c)
     }
 
     internal fun startActivityPublic(i: Intent) = startActivity(i)

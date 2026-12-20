@@ -108,7 +108,11 @@ private val POPULAR = listOf("anthropic", "openai", "openai-codex", "openrouter"
 fun LoginSheet(logoutMode: Boolean = false, initialQuery: String = "", onDismiss: () -> Unit) {
     val login = Control.login
     var query by remember { mutableStateOf(initialQuery) }
-    LaunchedEffect(Unit) { if (Control.providers == null) Control.loadProviders(); Control.refreshSignedIn() }
+    LaunchedEffect(Unit) {
+        Control.clearLogoutStatus()
+        if (Control.providers == null) Control.loadProviders()
+        Control.refreshSignedIn()
+    }
     PhSheet({ if (login.running) Control.cancelLogin(); login.reset(); onDismiss() }) {
         val p = login.provider
         AnimatedContent(p != null && (login.running || login.done || login.error != null), label = "login",
@@ -127,22 +131,48 @@ fun LoginSheet(logoutMode: Boolean = false, initialQuery: String = "", onDismiss
 private fun ProviderList(logoutMode: Boolean, query: String, onQuery: (String) -> Unit) {
     val providers = Control.providers
     var method by remember { mutableStateOf<String?>(if (logoutMode || query.isNotBlank()) "any" else null) }
+    var armedLogout by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(armedLogout) {
+        if (armedLogout != null) { kotlinx.coroutines.delay(4000); armedLogout = null }
+    }
+    LaunchedEffect(Control.loggingOut) { if (Control.loggingOut != null) armedLogout = null }
     val radius = providers?.firstOrNull { it.id == "radius" }
+    val connectedIds = Control.signedIn.sorted()
 
     if (method == null) {
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp)) {
-            Text("Log in", style = Ph.heading)
-            Text("Choose how Saturn connects to an AI.", style = Ph.body.copy(color = Ph.Muted, fontSize = 13.sp))
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 10.dp)) {
+            Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp)) {
+                Text(if (connectedIds.isEmpty()) "Log in" else "Accounts & API keys", style = Ph.heading)
+                Text(if (connectedIds.isEmpty()) "Choose how Saturn connects to an AI."
+                    else "Manage connected accounts or add another.",
+                    style = Ph.body.copy(color = Ph.Muted, fontSize = 13.sp))
+            }
+            LogoutFeedback()
+            if (connectedIds.isNotEmpty()) {
+                Section("SIGNED IN", Ph.Green)
+                connectedIds.forEach { id ->
+                    SignedInRow(
+                        id = id,
+                        provider = providers?.firstOrNull { it.id == id },
+                        armed = armedLogout == id,
+                        busy = Control.loggingOut == id,
+                        enabled = Control.loggingOut == null,
+                        onArm = { armedLogout = id },
+                        onConfirm = { armedLogout = null; Control.logout(id) },
+                    )
+                }
+                Section("ADD ACCOUNT")
+            }
+            MethodRow(PhIcons.Key, "API key", "OpenRouter, Anthropic, OpenAI, Gemini, Groq and 40 more") { armedLogout = null; method = "api_key" }
+            MethodRow(PhIcons.Sparkle, "Subscription", "Free OpenRouter, Claude Pro/Max, ChatGPT Plus/Pro, GitHub Copilot…",
+                tag = "free option") { armedLogout = null; method = "oauth" }
+            when {
+                radius != null -> MethodRow(PhIcons.Globe, radius.name, "One account for many models", done = radius.id in Control.signedIn) {
+                    armedLogout = null; Control.startLogin(radius, "oauth") }
+                providers == null && Control.providersError == null -> Loading("Loading providers…")
+            }
+            Control.providersError?.let { Text("Couldn't load providers: $it", style = Ph.body.copy(color = Ph.Red), modifier = Modifier.padding(20.dp)) }
         }
-        MethodRow(PhIcons.Key, "API key", "OpenRouter, Anthropic, OpenAI, Gemini, Groq and 40 more") { method = "api_key" }
-        MethodRow(PhIcons.Sparkle, "Subscription", "Free OpenRouter, Claude Pro/Max, ChatGPT Plus/Pro, GitHub Copilot…",
-            tag = "free option") { method = "oauth" }
-        when {
-            radius != null -> MethodRow(PhIcons.Globe, radius.name, "One account for many models", done = radius.id in Control.signedIn) {
-                Control.startLogin(radius, "oauth") }
-            providers == null && Control.providersError == null -> Loading("Loading providers…")
-        }
-        Control.providersError?.let { Text("Couldn't load providers: $it", style = Ph.body.copy(color = Ph.Red), modifier = Modifier.padding(20.dp)) }
         return
     }
 
@@ -169,6 +199,31 @@ private fun ProviderList(logoutMode: Boolean, query: String, onQuery: (String) -
         }
         if (query.isNotEmpty()) Box(Modifier.size(22.dp).clip(CircleShape).clickable { onQuery("") }, contentAlignment = Alignment.Center) { PhIcon(PhIcons.Close, Ph.Muted, 14.dp) }
     }
+    if (logoutMode) {
+        LogoutFeedback()
+        val shownIds = connectedIds.filter { id ->
+            if (query.isBlank()) return@filter true
+            val name = providers?.firstOrNull { it.id == id }?.name.orEmpty()
+            id.contains(query, true) || name.contains(query, true)
+        }
+        if (shownIds.isEmpty()) Text(
+            if (connectedIds.isEmpty()) "You're not signed in to any provider." else "Nothing matches “$query”.",
+            style = Ph.body.copy(color = Ph.Muted), modifier = Modifier.padding(20.dp),
+        ) else LazyColumn(Modifier.heightIn(max = 540.dp)) {
+            items(shownIds, key = { it }) { id ->
+                SignedInRow(
+                    id = id,
+                    provider = providers?.firstOrNull { it.id == id },
+                    armed = armedLogout == id,
+                    busy = Control.loggingOut == id,
+                    enabled = Control.loggingOut == null,
+                    onArm = { armedLogout = id },
+                    onConfirm = { armedLogout = null; Control.logout(id) },
+                )
+            }
+        }
+        return
+    }
     when {
         Control.providersError != null -> Text("Couldn't load providers: ${Control.providersError}", style = Ph.body.copy(color = Ph.Red),
             modifier = Modifier.padding(20.dp))
@@ -178,13 +233,12 @@ private fun ProviderList(logoutMode: Boolean, query: String, onQuery: (String) -
             val shown = providers.filter {
                 !(freeCard && it.id == "openrouter") &&
                 (when (method) { "oauth" -> it.oauth && it.id != "radius"; "api_key" -> it.apiKey; else -> true }) &&
-                    (!logoutMode || it.id in Control.signedIn) &&
                     (query.isBlank() || it.name.contains(query, true) || it.id.contains(query, true))
             }
-            if (shown.isEmpty()) Text(if (logoutMode) "You're not signed in to any provider." else "Nothing matches “$query”.",
+            if (shown.isEmpty()) Text("Nothing matches “$query”.",
                 style = Ph.body.copy(color = Ph.Muted), modifier = Modifier.padding(20.dp))
             // Signed-in first, then the popular ones, then everything else A→Z.
-            val groups = if (query.isNotBlank() || logoutMode || shown.size < 8) listOf<Pair<String?, List<Control.Provider>>>(null to shown)
+            val groups = if (query.isNotBlank() || shown.size < 8) listOf<Pair<String?, List<Control.Provider>>>(null to shown)
             else {
                 val signed = shown.filter { it.id in Control.signedIn }
                 val popular = shown.filter { it.id !in Control.signedIn && it.id in POPULAR }.sortedBy { POPULAR.indexOf(it.id) }
@@ -209,7 +263,7 @@ private fun ProviderList(logoutMode: Boolean, query: String, onQuery: (String) -
                 }
                 groups.forEach { (label, list) ->
                     if (label != null) item(key = "h-$label") { Section(label, if (label == "SIGNED IN") Ph.Green else Ph.Muted) }
-                    items(list, key = { (label ?: "") + it.id }) { p -> ProviderRow(p, logoutMode, method ?: "any") }
+                    items(list, key = { (label ?: "") + it.id }) { p -> ProviderRow(p, method ?: "any") }
                 }
             }
         }
@@ -247,11 +301,40 @@ private fun MethodRow(icon: ImageVector, title: String, sub: String, tag: String
     else PhIcon(PhIcons.Chevron, Ph.Muted, 18.dp, modifier = Modifier.rotate(-90f))
 }
 
-/** A two-letter monogram tile: providers have no logos we can ship, so give each a steady mark. */
 @Composable
-private fun Monogram(p: Control.Provider, size: Int = 38, signedIn: Boolean = false) {
-    val letters = p.name.split(' ', '-', '.').filter { it.isNotBlank() }.let { w ->
-        if (w.size >= 2) "${w[0][0]}${w[1][0]}" else p.name.take(2) }.uppercase()
+private fun LogoutFeedback() {
+    Control.logoutError?.let { msg ->
+        Row(
+            Modifier.padding(horizontal = 20.dp, vertical = 4.dp).fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp)).background(Ph.RedWash)
+                .border(1.dp, Ph.Red.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PhIcon(PhIcons.Warning, Ph.Red, 15.dp)
+            Text(msg, style = Ph.body.copy(fontSize = 12.5.sp, color = Ph.Red), modifier = Modifier.weight(1f))
+        }
+    }
+    Control.logoutNotice?.let { msg ->
+        Row(
+            Modifier.padding(horizontal = 20.dp, vertical = 4.dp).fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp)).background(Ph.Green.copy(alpha = 0.1f))
+                .border(1.dp, Ph.Green.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PhIcon(PhIcons.Check, Ph.Green, 15.dp)
+            Text(msg, style = Ph.body.copy(fontSize = 12.5.sp, color = Ph.Green), modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun MonogramText(name: String, size: Int = 38, signedIn: Boolean = false) {
+    val letters = name.split(' ', '-', '.').filter { it.isNotBlank() }.let { w ->
+        if (w.size >= 2) "${w[0][0]}${w[1][0]}" else name.take(2) }.uppercase()
     Box(Modifier.size(size.dp).clip(RoundedCornerShape((size * 0.3f).dp)).background(if (signedIn) Ph.Green.copy(alpha = 0.12f) else Ph.Ground)
         .border(1.dp, if (signedIn) Ph.Green.copy(alpha = 0.45f) else Ph.LineStrong, RoundedCornerShape((size * 0.3f).dp)),
         contentAlignment = Alignment.Center) {
@@ -259,15 +342,83 @@ private fun Monogram(p: Control.Provider, size: Int = 38, signedIn: Boolean = fa
     }
 }
 
+/** A two-letter monogram tile: providers have no logos we can ship, so give each a steady mark. */
 @Composable
-private fun ProviderRow(p: Control.Provider, logoutMode: Boolean, method: String) {
+private fun Monogram(p: Control.Provider, size: Int = 38, signedIn: Boolean = false) = MonogramText(p.name, size, signedIn)
+
+@Composable
+private fun SignedInRow(
+    id: String,
+    provider: Control.Provider?,
+    armed: Boolean,
+    busy: Boolean,
+    enabled: Boolean,
+    onArm: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val title = provider?.name ?: id
+    val isCustom = Control.isCustom(id)
+    val canRemove = Control.canLogout(id)
+    val sourceNote = when {
+        id in Control.stored -> "saved sign-in"
+        id in Control.secretBacked -> "saved key"
+        isCustom -> "custom endpoint"
+        else -> provider?.source?.let { "via $it" } ?: "via env"
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        MonogramText(title, signedIn = true)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Ph.title.copy(fontSize = 14.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOf(id, sourceNote).distinct().joinToString(" · "),
+                style = Ph.monoSmall.copy(color = if (canRemove) Ph.Green.copy(alpha = 0.8f) else Ph.Muted),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        when {
+            busy -> Row(
+                Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PulseDot(Ph.Red)
+                Text("signing out", style = Ph.monoSmall.copy(color = Ph.Red))
+            }
+            canRemove -> Box(
+                Modifier.heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = enabled) { if (armed) onConfirm() else onArm() }
+                    .padding(horizontal = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    when {
+                        armed -> "Confirm"
+                        isCustom -> "Remove"
+                        else -> "Log out"
+                    },
+                    style = Ph.mono.copy(fontSize = 12.5.sp, color = Ph.Red),
+                    modifier = Modifier.clip(RoundedCornerShape(9.dp))
+                        .background(if (armed) Ph.RedWash else Color.Transparent)
+                        .border(1.dp, if (armed) Ph.Red else Ph.Red.copy(alpha = 0.4f), RoundedCornerShape(9.dp))
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                )
+            }
+            else -> Badge("env", Ph.Muted)
+        }
+    }
+}
+
+@Composable
+private fun ProviderRow(p: Control.Provider, method: String) {
     val signedIn = p.id in Control.signedIn
     Row(Modifier.fillMaxWidth().clickable {
         Control.login.pickFree = false
-        when {
-            logoutMode -> Control.logout(p)
-            method == "oauth" -> Control.startLogin(p, "oauth")
-            method == "api_key" -> Control.startLogin(p, "api_key")
+        when (method) {
+            "oauth" -> Control.startLogin(p, "oauth")
+            "api_key" -> Control.startLogin(p, "api_key")
             else -> Control.startLogin(p, if (p.oauth) "oauth" else "api_key")
         }
     }.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -281,11 +432,8 @@ private fun ProviderRow(p: Control.Provider, logoutMode: Boolean, method: String
             Text(listOfNotNull(p.id, p.source?.let { "via $it" }, if (signedIn) "signed in" else null).joinToString(" · "),
                 style = Ph.monoSmall.copy(color = if (signedIn) Ph.Green.copy(alpha = 0.8f) else Ph.Muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        when {
-            logoutMode -> Text("log out", style = Ph.mono.copy(color = Ph.Red))
-            signedIn -> PhIcon(PhIcons.Check, Ph.Green, 16.dp)
-            else -> PhIcon(PhIcons.Chevron, Ph.Muted, 16.dp, modifier = Modifier.rotate(-90f))
-        }
+        if (signedIn) PhIcon(PhIcons.Check, Ph.Green, 16.dp)
+        else PhIcon(PhIcons.Chevron, Ph.Muted, 16.dp, modifier = Modifier.rotate(-90f))
     }
 }
 

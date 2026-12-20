@@ -62,8 +62,29 @@ object Control {
     val login = Login()
     var providers by mutableStateOf<List<Provider>?>(null)
     var providersError by mutableStateOf<String?>(null)
-    /** Provider ids with credentials in pi's auth.json. */
+    /** Provider ids with credentials in pi's auth.json (directly removable via pi.logout). */
+    var stored by mutableStateOf<Set<String>>(emptySet())
+        private set
+    /** Provider ids with a legacy key in SecretStore. */
+    var secretBacked by mutableStateOf<Set<String>>(emptySet())
+        private set
+    /** Provider ids saved as custom endpoints in models.json. */
+    var customProviders by mutableStateOf<Set<String>>(emptySet())
+        private set
+    /** All connected provider ids (auth.json, legacy SecretStore, custom endpoints, or env). */
     var signedIn by mutableStateOf<Set<String>>(emptySet())
+    /** Provider id currently being signed out, if any. */
+    var loggingOut by mutableStateOf<String?>(null)
+        private set
+    var logoutError by mutableStateOf<String?>(null)
+        private set
+    var logoutNotice by mutableStateOf<String?>(null)
+        private set
+    @Volatile private var logoutClearedSecret = false
+
+    fun canLogout(id: String): Boolean = id in stored || id in secretBacked || id in customProviders
+    fun isCustom(id: String): Boolean = id in customProviders && id !in stored
+    fun clearLogoutStatus() { logoutError = null; logoutNotice = null }
 
     internal lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
@@ -71,7 +92,7 @@ object Control {
     private var session: PiSession? = null
     private var nextId = 0
 
-    fun init(context: Context) { app = context.applicationContext; refreshSignedIn() }
+    fun init(context: Context) { app = context.applicationContext; refreshSignedInNow() }
 
     private val runtime get() = PiRuntime.get(app)
 
@@ -106,7 +127,56 @@ object Control {
         login.running = false
     }
 
-    fun logout(p: Provider) = command("logout", JSONObject().put("provider", p.id).toString())
+    fun logout(p: Provider) = logout(p.id)
+
+    fun logout(providerId: String) {
+        if (loggingOut != null) return
+        logoutError = null
+        logoutNotice = null
+        loggingOut = providerId
+        logoutClearedSecret = false
+        io.execute {
+            val clearedSecret = runCatching { UiStore.clearProviderSecret(providerId) }.getOrElse { e ->
+                main.post { loggingOut = null; logoutError = "Couldn't remove saved key for $providerId: ${e.message ?: "storage error"}" }
+                return@execute
+            }
+            val inAuth = providerId in readAuthIds()
+            if (inAuth) {
+                logoutClearedSecret = clearedSecret
+                ensure()
+                val s = session?.takeIf { it.isAlive }
+                if (s == null) {
+                    logoutClearedSecret = false
+                    main.post { loggingOut = null; logoutError = "Couldn't reach pi to sign out of $providerId." }
+                    return@execute
+                }
+                s.send(JSONObject().put("id", "ctl${nextId++}").put("type", "prompt")
+                    .put("message", "/pimobile-logout ${JSONObject().put("provider", providerId)}"))
+                return@execute
+            }
+            val removedCustom = runCatching { UiStore.removeCustomProvider(providerId) }.getOrElse { e ->
+                main.post { loggingOut = null; logoutError = "Couldn't remove $providerId: ${e.message ?: "file error"}" }
+                return@execute
+            }
+            if (clearedSecret || removedCustom) {
+                val label = providers?.firstOrNull { it.id == providerId }?.name ?: providerId
+                main.post {
+                    refreshSignedIn()
+                    loggingOut = null
+                    logoutNotice = if (removedCustom) "Removed $label" else "Signed out of $label"
+                    TaskManager.restartIdle()
+                    restart()
+                    loadModels()
+                }
+            } else {
+                main.post {
+                    refreshSignedIn()
+                    loggingOut = null
+                    logoutError = "$providerId is configured via environment variables and can't be signed out here."
+                }
+            }
+        }
+    }
 
     /** Answers the pending dialog (null = cancel). */
     fun answer(value: String?) {
@@ -117,9 +187,28 @@ object Control {
         io.execute { session?.send(r) }
     }
 
-    fun refreshSignedIn() {
+    private fun readAuthIds(): Set<String> {
         val f = File(PiRuntime.get(app).home, ".pi/agent/auth.json")
-        signedIn = runCatching { JSONObject(f.readText()).keys().asSequence().toSet() }.getOrDefault(emptySet())
+        return runCatching { JSONObject(f.readText()).keys().asSequence().toSet() }.getOrDefault(emptySet())
+    }
+
+    private fun refreshSignedInNow() {
+        val auth = readAuthIds()
+        val secret = UiStore.providerSecretIds()
+        val custom = runCatching { UiStore.customProviderIds() }.getOrDefault(emptySet())
+        val apply = {
+            val configured = providers.orEmpty().filter { it.configured }.map { it.id }.toSet()
+            stored = auth
+            secretBacked = secret
+            customProviders = custom
+            signedIn = auth + secret + custom + configured
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply() else main.post(apply)
+    }
+
+    fun refreshSignedIn() {
+        if (!::app.isInitialized) return
+        io.execute { refreshSignedInNow() }
     }
 
     private fun command(name: String, args: String) = io.execute {
@@ -133,11 +222,23 @@ object Control {
         val s = PiSession(runtime, null, runtime.home, object : PiSession.Listener {
             override fun onRecord(record: JSONObject) { main.post { handle(record) } }
             override fun onLog(line: String) {}
-            override fun onExit(code: Int) { main.post { if (login.running) { login.running = false; login.error = "sign-in stopped ($code)" } } }
+            override fun onExit(code: Int) {
+                main.post {
+                    if (login.running) { login.running = false; login.error = "sign-in stopped ($code)" }
+                    if (loggingOut != null) { loggingOut = null; logoutError = "Sign-out stopped ($code). Try again." }
+                }
+            }
         })
         session = s
         runCatching { s.start(TaskManager.sessionEnv + ("PIMOBILE_CONTROL" to "1")) }
-            .onFailure { e -> main.post { providersError = e.message; login.error = e.message } }
+            .onFailure { e ->
+                session = null
+                main.post {
+                    providersError = e.message
+                    if (login.running) { login.running = false; login.error = e.message }
+                    if (loggingOut != null) { loggingOut = null; logoutError = e.message ?: "Couldn't reach pi." }
+                }
+            }
     }
 
     private fun handle(r: JSONObject) {
@@ -158,7 +259,11 @@ object Control {
                 }
             } else if (!r.optBoolean("success")) {
                 val msg = r.optString("error")
-                if (login.running) { login.error = msg; login.running = false } else providersError = msg
+                when {
+                    login.running -> { login.error = msg; login.running = false }
+                    loggingOut != null -> { logoutError = msg.ifBlank { "Couldn't sign out." }; loggingOut = null }
+                    else -> providersError = msg
+                }
             }
         }
     }
@@ -174,7 +279,6 @@ object Control {
                         p.optBoolean("configured"), p.optString("source").takeIf { it.isNotBlank() && it != "null" })
                 }.sortedWith(compareByDescending<Provider> { it.subscription }.thenBy { it.name.lowercase() })
                 refreshSignedIn()
-                signedIn = signedIn + providers!!.filter { it.configured }.map { it.id }
             }
             "login_auth_url" -> { login.authUrl = e.optString("url"); login.authInstructions = e.optString("instructions").ifBlank { null } }
             "login_device_code" -> login.deviceCode = e.optString("userCode") to e.optString("verificationUri")
@@ -189,8 +293,27 @@ object Control {
                 login.running = false; login.dialog = null
                 login.error = e.optString("message").takeUnless { it == "cancelled" }
             }
-            "logout_done" -> { refreshSignedIn(); TaskManager.restartIdle(); loadProviders(); loadModels() }
-            "error" -> if (e.optString("scope") == "providers") providersError = e.optString("message") else login.error = e.optString("message")
+            "logout_done" -> {
+                val id = e.optString("provider").ifBlank { loggingOut.orEmpty() }
+                val label = providers?.firstOrNull { it.id == id }?.name ?: id
+                val envChanged = logoutClearedSecret
+                logoutClearedSecret = false
+                loggingOut = null
+                logoutNotice = if (label.isNotBlank()) "Signed out of $label" else "Signed out"
+                refreshSignedIn()
+                TaskManager.restartIdle()
+                if (envChanged) { restart(); loadModels() } else { loadProviders(); loadModels() }
+            }
+            "error" -> when (e.optString("scope")) {
+                "providers" -> providersError = e.optString("message")
+                "logout" -> {
+                    logoutClearedSecret = false
+                    loggingOut = null
+                    logoutError = e.optString("message").ifBlank { "Couldn't sign out." }
+                    refreshSignedIn()
+                }
+                else -> login.error = e.optString("message")
+            }
         }
     }
 }

@@ -3,19 +3,27 @@
 # app/src/main/assets/pi-bundle.zip, which the app extracts on first launch.
 set -euo pipefail
 
-PI_VERSION="${PI_VERSION:-1.10.0}"
-# npm is needed on-device for `pi install npm:...`
-NPM_VERSION="${NPM_VERSION:-11.21.1}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STAGE="$HERE/build/pi"
 ASSETS="$HERE/../app/src/main/assets"
 
+# Versions are pinned in runtime/pi-package.json and its committed lockfile;
+# `npm ci` refuses to install anything that doesn't match the lock exactly.
+LOCK="$HERE/pi-package-lock.json"
+[ -f "$LOCK" ] || { echo "missing $LOCK" >&2; exit 1; }
+if [ -n "${PI_VERSION:-}" ] || [ -n "${NPM_VERSION:-}" ]; then
+  echo "PI_VERSION/NPM_VERSION are pinned in runtime/pi-package.json + pi-package-lock.json; update those instead." >&2
+  exit 1
+fi
+PI_VERSION=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["dependencies"]["@earendil-works/pi-coding-agent"])' "$HERE/pi-package.json")
+NPM_VERSION=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["dependencies"]["npm"])' "$HERE/pi-package.json")
+
 rm -rf "$STAGE" && mkdir -p "$STAGE" "$ASSETS"
 cd "$STAGE"
-echo '{"private":true}' > package.json
+cp "$HERE/pi-package.json" package.json
+cp "$HERE/pi-package-lock.json" package-lock.json
 # --ignore-scripts: as recommended by Pi's own Termux docs.
-npm install --omit=dev --ignore-scripts --no-audit --no-fund \
-  "@earendil-works/pi-coding-agent@$PI_VERSION" "npm@$NPM_VERSION"
+npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 # Drop desktop-only native prebuilds (Android never loads them).
 find node_modules -path '*/prebuilds/*' -type d \

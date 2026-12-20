@@ -27,7 +27,11 @@ pub fn main(args: &[String]) -> ExitCode {
             "-e" | "--exit-status" => exit_status = true,
             "-S" | "--sort-keys" => sort = true,
             "--tab" => indent = "\t".into(),
-            "--indent" => { i += 1; indent = " ".repeat(args.get(i).and_then(|n| n.parse().ok()).unwrap_or(2)) }
+            "--indent" => {
+                i += 1;
+                if let Some(n) = args.get(i).and_then(|n| n.parse::<usize>().ok()) { indent = " ".repeat(n.min(8)) }
+                // Negative or non-numeric values keep the default indent, like jq's usage error avoidance.
+            }
             "--arg" | "--argjson" => {
                 let (Some(n), Some(v)) = (args.get(i + 1), args.get(i + 2)) else { return fail(&format!("jq: {a} needs a name and a value")) };
                 let val = if a == "--arg" { Val::from(v.clone()) } else {

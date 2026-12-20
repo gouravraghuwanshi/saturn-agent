@@ -19,6 +19,14 @@ import * as path from "node:path";
 import type { AgentToolResult, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { StringEnum } from "@earendil-works/pi-ai";
+/** Rolling caps so a chatty subagent can't grow the extension's memory without bound (Android OOM). */
+const MAX_STREAM_BUFFER = 512 * 1024;
+function appendTail(current: string, chunk: string, max = MAX_STREAM_BUFFER): string {
+	if (!current) return chunk.length > max ? chunk.slice(chunk.length - max) : chunk;
+	const next = current + chunk;
+	return next.length > max ? next.slice(next.length - max) : next;
+}
+
 import {
 	CONFIG_DIR_NAME,
 	DEFAULT_MAX_BYTES,
@@ -431,7 +439,9 @@ async function runSingleAgent(
 			return currentResult;
 		}
 
-		args.push(`Task: ${task}`);
+		// Very large tasks go over stdin instead of argv (ARG_MAX is small on Android).
+		const useStdin = Buffer.byteLength(task, "utf8") > 32 * 1024;
+		if (!useStdin) args.push(`Task: ${task}`);
 		emitUpdate();
 		let wasAborted = false;
 		const outcome = await new Promise<ProcessOutcome>((resolve) => {
@@ -463,12 +473,15 @@ async function runSingleAgent(
 				currentResult.messages.push(message);
 				if (message.role === "assistant") {
 					currentResult.usage.turns++;
-					currentResult.usage.input += message.usage.input;
-					currentResult.usage.output += message.usage.output;
-					currentResult.usage.cacheRead += message.usage.cacheRead;
-					currentResult.usage.cacheWrite += message.usage.cacheWrite;
-					currentResult.usage.cost += message.usage.cost.total;
-					currentResult.usage.contextTokens = message.usage.totalTokens;
+					const usage = message.usage;
+					if (usage) {
+						currentResult.usage.input += usage.input ?? 0;
+						currentResult.usage.output += usage.output ?? 0;
+						currentResult.usage.cacheRead += usage.cacheRead ?? 0;
+						currentResult.usage.cacheWrite += usage.cacheWrite ?? 0;
+						currentResult.usage.cost += usage.cost?.total ?? 0;
+						if (typeof usage.totalTokens === "number") currentResult.usage.contextTokens = usage.totalTokens;
+					}
 					if (!currentResult.model) currentResult.model = message.model;
 					currentResult.stopReason = message.stopReason;
 					currentResult.errorMessage = message.errorMessage;
@@ -485,12 +498,28 @@ async function runSingleAgent(
 				if (signal) signal.removeEventListener("abort", abortProcess);
 				resolve(result);
 			};
+			const killTree = (sig: NodeJS.Signals) => {
+				if (!proc.pid) return false;
+				if (process.platform !== "win32") {
+					try {
+						process.kill(-proc.pid, sig); // the whole process group (subagent + its children)
+						return true;
+					} catch {
+						/* fall back to the direct child */
+					}
+				}
+				try {
+					return proc.kill(sig);
+				} catch {
+					return false;
+				}
+			};
 			const abortProcess = () => {
 				if (closed || exited || proc.exitCode !== null || proc.signalCode !== null) return;
-				if (!proc.kill("SIGTERM")) return;
+				if (!killTree("SIGTERM")) return;
 				wasAborted = true;
 				killTimer = setTimeout(() => {
-					if (!closed && !exited) proc.kill("SIGKILL");
+					if (!closed && !exited) killTree("SIGKILL");
 				}, 5000);
 			};
 
@@ -498,7 +527,8 @@ async function runSingleAgent(
 				proc = spawn(invocation.command, invocation.args, {
 					cwd: effectiveCwd,
 					shell: false,
-					stdio: ["ignore", "pipe", "pipe"],
+					stdio: ["pipe", "pipe", "pipe"],
+					detached: process.platform !== "win32",
 				});
 			} catch (error) {
 				finish({
@@ -508,15 +538,19 @@ async function runSingleAgent(
 				});
 				return;
 			}
+			proc.stdin?.on("error", () => { /* child exited before reading stdin */ });
+			if (useStdin) proc.stdin?.end(`Task: ${task}`);
+			else proc.stdin?.end();
 
 			proc.stdout?.on("data", (data) => {
 				buffer += data.toString();
+				if (buffer.length > MAX_STREAM_BUFFER) buffer = buffer.slice(buffer.length - MAX_STREAM_BUFFER);
 				const lines = buffer.split("\n");
 				buffer = lines.pop() || "";
 				for (const line of lines) processLine(line);
 			});
 			proc.stderr?.on("data", (data) => {
-				currentResult.stderr += data.toString();
+				currentResult.stderr = appendTail(currentResult.stderr, data.toString());
 			});
 			proc.on("exit", () => {
 				exited = true;
@@ -680,14 +714,25 @@ export default function (pi: ExtensionAPI) {
 					}
 				}
 
-				const trustedProjectAgentsDir =
-					ctx.isProjectTrusted() && discovery.projectAgentsDir
-						? fs.realpathSync(discovery.projectAgentsDir)
-						: undefined;
-				const projectAgentsRequested = Array.from(projectAgentsByPath.values()).filter(
-					(agent) =>
-						!trustedProjectAgentsDir || fs.realpathSync(path.dirname(agent.filePath)) !== trustedProjectAgentsDir,
-				);
+				let trustedProjectAgentsDir: string | undefined;
+				if (ctx.isProjectTrusted() && discovery.projectAgentsDir) {
+					try {
+						trustedProjectAgentsDir = fs.realpathSync(discovery.projectAgentsDir);
+					} catch {
+						trustedProjectAgentsDir = undefined;
+					}
+				}
+				const projectAgentsRequested = Array.from(projectAgentsByPath.values()).filter((agent) => {
+					if (!trustedProjectAgentsDir) return true;
+					// Resolve the file itself (not just its folder): a symlink inside the trusted agents dir
+					// pointing at another file must still count as an outside, untrusted agent.
+					try {
+						const real = fs.realpathSync(agent.filePath);
+						return !(real === trustedProjectAgentsDir || real.startsWith(trustedProjectAgentsDir + path.sep));
+					} catch {
+						return true;
+					}
+				});
 				if (projectAgentsRequested.length > 0) {
 					const sources = projectAgentsRequested.map((agent) => `- ${agent.name}: ${agent.filePath}`).join("\n");
 					const ok = await ctx.ui.confirm(
@@ -709,7 +754,8 @@ export default function (pi: ExtensionAPI) {
 
 				for (let i = 0; i < params.chain.length; i++) {
 					const step = params.chain[i];
-					const taskWithContext = step.task.replace(/\{previous\}/g, previousOutput);
+					// Function replacer: $&, $1, $$ in the previous output must be inserted literally.
+					const taskWithContext = step.task.replace(/\{previous\}/g, () => previousOutput);
 
 					// Create update callback that includes all previous results
 					const chainUpdate: OnUpdateCallback | undefined = onUpdate

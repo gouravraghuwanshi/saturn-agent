@@ -178,8 +178,9 @@ object UiStore : TaskManager.Listener {
         moveKeysToPi()
         // One-time migration of the spike's plain-text key into the Keystore-backed store.
         app.getSharedPreferences("spike", Context.MODE_PRIVATE).let { old ->
-            old.getString("key", null)?.takeIf { it.isNotBlank() }?.let { secrets.put("OPENROUTER_API_KEY", it) }
-            old.edit().clear().apply()
+            old.getString("key", null)?.takeIf { it.isNotBlank() }?.let {
+                if (runCatching { secrets.put("OPENROUTER_API_KEY", it) }.isSuccess) old.edit().clear().apply()
+            }
         }
         TaskManager.init(app)
         Control.init(app)
@@ -227,6 +228,40 @@ object UiStore : TaskManager.Listener {
     )
 
     private val authFile get() = File(runtime.home, ".pi/agent/auth.json")
+    private val modelsFile get() = File(runtime.home, ".pi/agent/models.json")
+
+    @Volatile private var cachedSecretIds: Set<String> = emptySet()
+
+    /** Provider ids that currently have a legacy API key stored in SecretStore (cached to avoid Keystore IPC on UI thread). */
+    fun providerSecretIds(): Set<String> = cachedSecretIds
+
+    /** Removes any legacy SecretStore env key for [provider]; returns true if something was removed. */
+    fun clearProviderSecret(provider: String): Boolean {
+        val matching = KEY_PROVIDERS.filterValues { it == provider }.keys
+        val present = secrets.all().keys.filter { it in matching }
+        if (present.isEmpty()) return false
+        present.forEach { secrets.put(it, null) }
+        applySecrets()
+        return true
+    }
+
+    /** Provider ids saved as custom endpoints in models.json. */
+    fun customProviderIds(): Set<String> = runCatching {
+        JSONObject(modelsFile.readText()).optJSONObject("providers")?.keys()?.asSequence()?.toSet()
+    }.getOrNull().orEmpty()
+
+    /** Removes a custom endpoint from models.json; returns true if it existed. */
+    fun removeCustomProvider(id: String): Boolean {
+        val f = modelsFile
+        if (!f.isFile) return false
+        val root = JSONObject(f.readText())
+        val providers = root.optJSONObject("providers") ?: return false
+        if (!providers.has(id)) return false
+        providers.remove(id)
+        if (providers.length() == 0) root.remove("providers")
+        f.writeText(root.toString(2))
+        return true
+    }
 
     /** Saves an API key the way pi's own /login does (auth.json), so /login and /logout show it. */
     fun saveApiKey(provider: String, key: String) {
@@ -279,8 +314,10 @@ object UiStore : TaskManager.Listener {
 
     fun applySecrets() {
         val s = secrets.all()
+        cachedSecretIds = s.keys.mapNotNull { KEY_PROVIDERS[it] }.toSet()
         TaskManager.sessionEnv = s + ("PIMOBILE_BROWSER_URL" to BrowserBridge.baseUrl)
         hasCredentials = s.isNotEmpty()
+        Control.refreshSignedIn()
     }
 
     val runtime get() = PiRuntime.get(app)
@@ -1348,6 +1385,7 @@ object UiStore : TaskManager.Listener {
                     res != null -> {
                         fun k(n: Long) = if (n >= 1000) String.format(java.util.Locale.US, "%.1fk", n / 1000.0) else "$n"
                         val before = res.optLong("tokensBefore"); val after = res.optLong("estimatedTokensAfter")
+                        ui.contextTokens = if (after > 0) after.coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else 0
                         compactNote(ui, "Compacted" + (if (after in 1 until before) ": ${k(before)} → ${k(after)} tokens" else "") +
                             ". Older messages are now a summary for Saturn; you still see them here.", false)
                         TaskManager.command(ui.task, JSONObject().put("type", "get_state"))

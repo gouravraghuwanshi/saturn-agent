@@ -65,6 +65,14 @@ object BrowserManager {
         error("browser target for $taskId not found")
     }
 
+    /** Desktop browser UA so sites serve their desktop layout, scaled to the phone screen. */
+    private fun desktopUserAgent(): String {
+        val chrome = runCatching {
+            Regex("Chrome/([0-9.]+)").find(WebSettings.getDefaultUserAgent(app))?.groupValues?.get(1)
+        }.getOrNull() ?: "124.0.0.0"
+        return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chrome Safari/537.36"
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun create(taskId: String): Page {
         val view = WebView(MutableContextWrapper(app)).apply {
@@ -76,6 +84,7 @@ object BrowserManager {
             settings.allowFileAccess = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
+            settings.userAgentString = desktopUserAgent()
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE

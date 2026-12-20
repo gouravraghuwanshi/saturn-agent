@@ -171,8 +171,10 @@ fun Composer(
     var fillLabel by remember(contextKey) { mutableStateOf<String?>(null) }
     androidx.compose.runtime.LaunchedEffect(contextKey, fillTarget) {
         if (kotlin.math.abs(fillTarget - fillShown.value) < 0.001f) return@LaunchedEffect
-        val pct = (fillTarget * 100).toInt().coerceIn(1, 100)
-        fillLabel = "$pct% of context used" + if (pulls.isNotEmpty() && pct >= 80) " · hold to compact" else ""
+        fillLabel = if (fillTarget <= 0.001f) null else {
+            val pct = (fillTarget * 100).toInt().coerceIn(1, 100)
+            "$pct% of context used" + if (pulls.isNotEmpty() && pct >= 80) " · hold to compact" else ""
+        }
         launch {
             fillGlow.animateTo(1f, androidx.compose.animation.core.tween(260))
             kotlinx.coroutines.delay(900)
@@ -409,7 +411,7 @@ fun Composer(
                     clipPath(outline) {
                         drawRect(Ph.Raised)
                         // How full the context is: a faint wash filling the box from the left.
-                        val f = if (contextFill == null) 0f else fillShown.value.coerceIn(0f, 1f)
+                        val f = fillShown.value.coerceIn(0f, 1f)
                         if (f > 0.003f) {
                             val g = fillGlow.value
                             // Faint grey normally; warms to amber while it's just changed.

@@ -226,7 +226,7 @@ export default function (pi) {
         await runtimeOf(ctx).logout(provider);
         emit(ctx, { type: "logout_done", provider });
       } catch (e) {
-        emit(ctx, { type: "error", scope: "logout", message: String(e?.message ?? e) });
+        emit(ctx, { type: "error", scope: "logout", provider, message: String(e?.message ?? e) });
       }
     },
   });

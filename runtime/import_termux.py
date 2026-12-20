@@ -5,7 +5,10 @@ Termux is only a source of Bionic-compiled binaries; the app never needs
 Termux installed. Steps:
 
 1. Resolve the wanted packages (+ dependency closure, minus SKIP) from the
-   Termux package index, download each .deb and verify its SHA-256.
+   Termux package index (signature-checked against the pinned Termux release
+   key, and the index file against its signed hash), download each .deb and
+   verify its SHA-256 against runtime/termux.lock.json (or package index when
+   updating the lock with --update-lock).
 2. Extract them into build/termux/root.
 3. Copy every wanted executable and the shared libraries it needs into
    app/src/main/jniLibs/arm64-v8a. Android only packages files named
@@ -15,8 +18,13 @@ Termux installed. Steps:
    "/system/bin/sh".
 5. Pack data files (CA bundle, git templates) into assets/usr-data.zip.
 
-Usage: python3 -I runtime/import_termux.py
+Usage: python3 -I runtime/import_termux.py [--locked] [--update-lock]
+  --locked       (default) verify every package against runtime/termux.lock.json;
+                 fails if the index drifted or a package isn't pinned.
+  --update-lock  trust the (signed) index for this run and rewrite
+                 runtime/termux.lock.json with the new package versions/hashes.
 """
+import argparse
 import hashlib
 import io
 import json
@@ -27,6 +35,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 
@@ -36,6 +45,10 @@ JNI = os.path.join(APP, "jniLibs", "arm64-v8a")
 ASSETS = os.path.join(APP, "assets")
 WORK = os.path.join(HERE, "build", "termux")
 REPO = "https://packages.termux.dev/apt/termux-main"
+LIVE_LOCK = os.path.join(HERE, "termux.lock.json")
+# Termux's release signing key (fingerprint CC72CF8BA7DBFA0182877D045A897D96E57CF20C),
+# from the termux-keyring package. InRelease must carry a valid signature from it.
+TERMUX_KEY = os.path.join(HERE, "termux-releases.gpg")
 TERMUX_PREFIX = "/data/data/com.termux/files/usr"
 
 WANT = ["nodejs-lts", "bash", "git", "ripgrep", "fd", "curl", "ca-certificates", "gh", "openssh"]
@@ -75,11 +88,62 @@ NAME_OVERRIDES = {"libcurl.so": "libcurx.so"}
 
 
 # --------------------------------------------------------------- packages
+def verify_inrelease(text):
+    """Checks the InRelease signature with gpgv against the pinned Termux key; returns its text."""
+    with tempfile.NamedTemporaryFile("w", suffix=".InRelease", delete=False) as f:
+        f.write(text)
+        path = f.name
+    try:
+        proc = subprocess.run(["gpgv", "--keyring", TERMUX_KEY, path], capture_output=True, text=True)
+        if proc.returncode != 0:
+            sys.exit("Termux InRelease signature check failed:\n" + (proc.stderr or proc.stdout).strip())
+    finally:
+        os.remove(path)
+    return text
+
+
+def signed_packages_hash(inrelease):
+    """The SHA256 of main/binary-aarch64/Packages, as listed in the signed InRelease."""
+    in_sha = False
+    for line in inrelease.splitlines():
+        if line.startswith("SHA256:"):
+            in_sha = True
+            continue
+        if in_sha:
+            if not line.startswith(" "):
+                break
+            m = re.match(r"\s*([0-9a-f]{64})\s+\d+\s+(\S+)$", line)
+            if m and m.group(2) == "main/binary-aarch64/Packages":
+                return m.group(1)
+    sys.exit("InRelease doesn't list main/binary-aarch64/Packages")
+
+
+def download(url, path):
+    tmp = path + ".tmp"
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def load_index():
     path = os.path.join(WORK, "Packages")
-    if not os.path.exists(path):
-        url = f"{REPO}/dists/stable/main/binary-aarch64/Packages"
-        urllib.request.urlretrieve(url, path)
+    magic = os.path.join(WORK, "InRelease")
+    if not (os.path.exists(path) and os.path.exists(magic)):
+        download(f"{REPO}/dists/stable/InRelease", magic)
+        download(f"{REPO}/dists/stable/main/binary-aarch64/Packages", path)
+    inrelease = verify_inrelease(open(magic, encoding="utf-8").read())
+    want = signed_packages_hash(inrelease)
+    got = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    if got != want:
+        os.remove(path)
+        download(f"{REPO}/dists/stable/main/binary-aarch64/Packages", path)
+        got = hashlib.sha256(open(path, "rb").read()).hexdigest()
+        if got != want:
+            sys.exit("downloaded Packages doesn't match the signed InRelease hash")
     pkgs = {}
     for blk in open(path, encoding="utf-8").read().split("\n\n"):
         f = {}
@@ -107,14 +171,14 @@ def closure(pkgs):
     return out
 
 
-def fetch(pkg):
+def fetch(pkg, expected_sha):
     deb = os.path.join(WORK, "debs", os.path.basename(pkg["Filename"]))
     if not os.path.exists(deb):
-        urllib.request.urlretrieve(f"{REPO}/{pkg['Filename']}", deb)
+        download(f"{REPO}/{pkg['Filename']}", deb)
     digest = hashlib.sha256(open(deb, "rb").read()).hexdigest()
-    if digest != pkg["SHA256"]:
+    if digest != expected_sha:
         os.remove(deb)
-        sys.exit(f"SHA-256 mismatch for {deb}")
+        sys.exit(f"SHA-256 mismatch for {deb}: expected {expected_sha}, got {digest}")
     return deb
 
 
@@ -195,18 +259,43 @@ def patch_node_js(data):
 
 # ------------------------------------------------------------------ main
 def main():
+    ap = argparse.ArgumentParser(description="Build Saturn's Termux-based toolchain.")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--locked", action="store_true", help="verify against runtime/termux.lock.json (default)")
+    mode.add_argument("--update-lock", action="store_true", help="trust this signed index and rewrite runtime/termux.lock.json")
+    args = ap.parse_args()
     for d in ("debs",):
         os.makedirs(os.path.join(WORK, d), exist_ok=True)
     pkgs = load_index()
     names = closure(pkgs)
+    lock = None
+    if not args.update_lock:
+        if not os.path.exists(LIVE_LOCK):
+            sys.exit("runtime/termux.lock.json is missing: pass --update-lock to create it")
+        locked = json.load(open(LIVE_LOCK))
+        lock = {p["package"]: p for p in locked.get("packages", [])}
+        extra = sorted(set(lock) - set(names))
+        if extra:
+            sys.exit("the package index changed the dependency set (" + ", ".join(extra) +
+                     " no longer needed); review and pass --update-lock to refresh runtime/termux.lock.json")
     root = os.path.join(WORK, "root")
     shutil.rmtree(root, ignore_errors=True)
-    lock = []
+    new_lock = []
     for n in names:
         p = pkgs[n]
+        if lock is not None:
+            pin = lock.get(n)
+            if pin is None:
+                sys.exit(f"{n} is not in runtime/termux.lock.json; pass --update-lock to update the lockfile")
+            if pin.get("sha256") != p.get("SHA256") or pin.get("version") != p.get("Version"):
+                sys.exit(f"{n} drifted: index has {p['Version']} ({p['SHA256'][:12]}…), lock has "
+                         f"{pin.get('version')} ({str(pin.get('sha256'))[:12]}…); pass --update-lock to update the lockfile")
+            expected_sha = pin["sha256"]
+        else:
+            expected_sha = p["SHA256"]
         print(f"  {n} {p['Version']}")
-        extract(fetch(p), root)
-        lock.append({"package": n, "version": p["Version"], "sha256": p["SHA256"]})
+        extract(fetch(p, expected_sha), root)
+        new_lock.append({"package": n, "version": p["Version"], "sha256": expected_sha})
     prefix = root + TERMUX_PREFIX
     libdir = os.path.join(prefix, "lib")
 
@@ -269,13 +358,14 @@ def main():
                     if os.path.isfile(p) and not os.path.islink(p):
                         z.write(p, os.path.relpath(p, prefix))
     # Versions shown in the app's About screen.
-    versions = {p["package"]: p["version"].split(":")[-1] for p in lock}
+    versions = {p["package"]: p["version"].split(":")[-1] for p in new_lock}
     json.dump({k: versions.get(v) for k, v in {"node": "nodejs-lts", "bash": "bash", "git": "git",
                "ripgrep": "ripgrep", "fd": "fd", "curl": "curl", "openssl": "openssl"}.items()},
               open(os.path.join(ASSETS, "runtime-info.json"), "w"))
-    json.dump({"packages": lock, "executables": sorted(EXECUTABLES), "data": DATA},
-              open(os.path.join(HERE, "termux.lock.json"), "w"), indent=1)
-    h = hashlib.sha256(open(os.path.join(HERE, "termux.lock.json"), "rb").read()).hexdigest()[:12]
+    if args.update_lock:
+        json.dump({"packages": new_lock, "executables": sorted(EXECUTABLES), "data": DATA},
+                  open(LIVE_LOCK, "w"), indent=1)
+    h = hashlib.sha256(open(LIVE_LOCK, "rb").read()).hexdigest()[:12]
     open(os.path.join(ASSETS, "usr-data.version"), "w").write(h + "\n")
     print("done")
 

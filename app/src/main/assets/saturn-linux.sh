@@ -44,7 +44,7 @@ setup() {
     sleep 1
   done
   echo $$ > "$ROOT.lock/pid" 2>/dev/null
-  tgz=$(mktemp "$TMP/alpine.XXXXXX.tgz") || { rm -rf "$ROOT.lock"; say "could not make a temporary file"; exit 1; }
+  tgz=$(mktemp "$TMP/alpine.XXXXXX") || { rm -rf "$ROOT.lock"; say "could not make a temporary file"; exit 1; }
   newdir="$ROOT.new.$$"
   trap 'rm -rf "$ROOT.lock" "$newdir" "$tgz"' EXIT INT TERM
   [ -f "$ROOT/etc/alpine-release" ] && { rm -rf "$ROOT.lock" "$tgz"; trap - EXIT INT TERM; return 0; }
